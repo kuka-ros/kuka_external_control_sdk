@@ -91,6 +91,16 @@ private:
   // Start keep-alive thread
   void StartKeepAliveThread();
 
+  bool ReceiveTelegram(int tick, bool connected);
+
+  void ProcessMxaCycle(mxAWrapper::VersionResult & version_result);
+
+  void ReportMxaError(int error_code, int runtime_major_version);
+
+  void HandleBrakeTest();
+
+  void DispatchStatusUpdate(StatusUpdate & previous_status, bool & status_dispatched);
+
   // One keep-alive cycle of the dispatcher start and the RSI start command
   void HandleRsiStart();
 
@@ -100,6 +110,9 @@ private:
 
   // One keep-alive cycle of a requested cancel
   void HandleRsiCancel();
+
+  // Requires state_mutex_.
+  void ResetRsiState();
 
   std::optional<int> CheckRosRuntimeVersion(mxAWrapper::VersionResult & version_result);
 
@@ -137,51 +150,62 @@ private:
 
   mxAWrapper mxa_wrapper_;
 
-  std::atomic<bool> start_cmd_dispatcher_{false};
-  std::atomic<bool> start_rsi_{false};
   static std::atomic<bool> instance_active_;
   bool owns_instance_ = false;
 
   // A $CORRECTION stop is cleared only by a program reset, so the dispatcher
   // start cancels the program first after a new or a lost link
   std::atomic<bool> reset_before_start_{false};
-  enum class PreStartPhase
+  enum class DispatcherState
   {
-    NONE,
-    CANCEL,
-    WAIT_DISPATCHER_FREE
+    IDLE,
+    REQUESTED,
+    RESETTING_PROGRAM,
+    WAITING_FOR_DISPATCHER,
+    STARTING
   };
-  std::atomic<PreStartPhase> pre_start_phase_{PreStartPhase::NONE};
-  std::atomic<int> pre_start_cycles_{0};
+  enum class RsiState
+  {
+    IDLE,
+    STARTING,
+    SAMPLING,
+    COMPLETE,
+    STOPPING
+  };
+  enum class CancelState
+  {
+    IDLE,
+    HOLDING,
+    CANCELLING,
+    COMPLETE
+  };
+  // These states and their counters are shared by API callers and the keep-alive thread.
+  mutable std::mutex state_mutex_;
+  DispatcherState dispatcher_state_ = DispatcherState::IDLE;
+  RsiState rsi_state_ = RsiState::IDLE;
+  CancelState cancel_state_ = CancelState::IDLE;
+  int pre_start_cycles_ = 0;
   // Above the longest cancel seen on hardware
   static constexpr int kPreStartCancelTimeoutCycles = 125;
   static constexpr int kDispatcherFreeTimeoutCycles = 125;
   // Above a healthy confirm; a needless reset still fits the driver's first-read bound
   static constexpr int kStopMessageConfirmCycles = 125;
-  std::atomic<int> stop_message_cycles_{0};
-  std::atomic<bool> stop_message_reset_used_{false};
-  std::atomic<bool> rsi_started_{false};
-  std::atomic<bool> rsi_started_notification_sent_{false};
+  int stop_message_cycles_ = 0;
+  bool stop_message_reset_used_ = false;
   std::atomic<bool> connected_notification_sent_{false};
 
   // Let the RSI program end before the interpreter is stopped, about 50 ms
   static constexpr int kRsiCancelHoldCycles = 12;
-  std::atomic<int> rsi_cancel_hold_cycles_{0};
-  std::atomic<bool> cancel_requested_{false};
-  std::atomic<bool> cancelled_{false};
-  std::mutex cancel_finished_mutex_;
+  int rsi_cancel_hold_cycles_ = 0;
   std::condition_variable cancel_finished_cv_;
   // Upper bound on the destructor's cancel wait, so a down mxA link cannot
   // block destruction forever
   static constexpr std::chrono::milliseconds kCancelTimeout{1000};
 
-  void SetToCancelled();
-
   std::unique_ptr<IEventHandlerExtension> event_handler_extension_;
 
   std::unique_ptr<IStatusUpdateHandler> status_update_handler_;
 
-  std::mutex brake_test_mutex_;
   std::atomic<BrakeTestStatus> brake_test_status_{};
 
   CycleTime cycle_time_ = CycleTime::UNSPECIFIED;

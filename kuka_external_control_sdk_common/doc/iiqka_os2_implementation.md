@@ -54,6 +54,12 @@ the robot program to clear a stop; it does not resume interrupted motion.
 The application must bound its wait for the first RSI packet; an unacknowledged
 or aborted start is not automatically retried.
 
+Internally, the mxA client tracks dispatcher startup, RSI startup, and cancellation
+as separate synchronized state machines. Cancellation takes precedence over startup.
+The keep-alive loop delegates telegram reception, mxA initialization and error
+reporting, brake-test progression, and status dispatch to dedicated helpers.
+Status dispatch remains before output-buffer generation.
+
 `CancelRsiProgram()` waits up to one second and returns `TIMEOUT` if cancellation
 is not confirmed. Cancellation remains pending and a new start is rejected until
 it completes. For non-blocking use, call `RequestRsiProgramCancel()` and poll

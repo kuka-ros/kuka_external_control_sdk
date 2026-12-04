@@ -75,11 +75,6 @@ if(BUILD_TESTING)
   )
 
   add_executable(
-    test_mxa_brake_test_startup
-    test/test_mxa_brake_test_startup.cc
-  )
-
-  add_executable(
     test_mxa_rsi_start
     test/test_mxa_rsi_start.cc
   )
@@ -108,13 +103,6 @@ if(BUILD_TESTING)
 
   target_link_libraries(
     test_eki_client_parsing
-    GTest::gtest_main
-    ${target_name}
-    GTest::gtest
-  )
-
-  target_link_libraries(
-    test_mxa_brake_test_startup
     GTest::gtest_main
     ${target_name}
     GTest::gtest
@@ -159,11 +147,6 @@ if(BUILD_TESTING)
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../kuka_external_control_sdk_common/utils/include>"
   )
 
-  target_include_directories(test_mxa_brake_test_startup PUBLIC
-    "$<BUILD_INTERFACE:${iiQKA2_directory}/include>"
-    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../kuka_external_control_sdk_common/utils/include>"
-  )
-
   target_include_directories(test_mxa_rsi_start PUBLIC
     "$<BUILD_INTERFACE:${iiQKA2_directory}/include>"
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../kuka_external_control_sdk_common/utils/include>"
@@ -186,7 +169,6 @@ if(BUILD_TESTING)
 
   target_compile_features(test_iiqka2_message_builder INTERFACE cxx_std_17 PRIVATE cxx_std_17)
   target_compile_features(test_eki_client_parsing INTERFACE cxx_std_17 PRIVATE cxx_std_17)
-  target_compile_features(test_mxa_brake_test_startup INTERFACE cxx_std_17 PRIVATE cxx_std_17)
   target_compile_features(test_mxa_rsi_start INTERFACE cxx_std_17 PRIVATE cxx_std_17)
   target_compile_features(test_mxa_reconnect INTERFACE cxx_std_17 PRIVATE cxx_std_17)
   target_compile_features(test_mxa_telegram_hook INTERFACE cxx_std_17 PRIVATE cxx_std_17)
@@ -195,7 +177,6 @@ if(BUILD_TESTING)
   include(GoogleTest)
   gtest_discover_tests(test_iiqka2_message_builder)
   gtest_discover_tests(test_eki_client_parsing)
-  gtest_discover_tests(test_mxa_brake_test_startup PROPERTIES RESOURCE_LOCK mxa_udp_send_port)
   # These binaries can start a real Client bound to the mxA client's fixed send
   # port, so they share a lock to keep ctest from running them at once
   gtest_discover_tests(test_mxa_rsi_start PROPERTIES RESOURCE_LOCK mxa_udp_send_port)

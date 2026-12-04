@@ -438,7 +438,10 @@ TEST(MxaReconnect, StartAfterTheStuckClientRunsTheFullAutoStart)
   EXPECT_TRUE(krc.dispatcher_active);
   ASSERT_FALSE(krc.commands.empty());
   EXPECT_EQ(krc.commands.back().tech_function, kTechFunctionStart);
-  EXPECT_FALSE(client->start_cmd_dispatcher_);
+  {
+    std::lock_guard<std::mutex> lock(client->state_mutex_);
+    EXPECT_EQ(client->dispatcher_state_, Client::DispatcherState::IDLE);
+  }
   client->ResetRSI();
 }
 

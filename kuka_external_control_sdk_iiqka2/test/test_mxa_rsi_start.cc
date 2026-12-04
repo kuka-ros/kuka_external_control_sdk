@@ -103,6 +103,13 @@ protected:
 
   void StartRsi() { client_.StartRSI(ControlMode::JOINT_POSITION_CONTROL, CycleTime::RSI_4MS); }
 
+  bool CancelPending()
+  {
+    std::lock_guard<std::mutex> lock(client_.state_mutex_);
+    return client_.cancel_state_ == Client::CancelState::HOLDING ||
+           client_.cancel_state_ == Client::CancelState::CANCELLING;
+  }
+
   // One keep-alive cycle, with the KRC echoing every new command
   void Cycle()
   {
@@ -155,8 +162,8 @@ TEST_F(MxaRsiStart, RunningDispatcherGetsOneStartCommand)
   Cycles(50);
 
   EXPECT_EQ(issued_.size(), 1u);
-  EXPECT_FALSE(client_.start_cmd_dispatcher_);
-  EXPECT_TRUE(client_.start_rsi_);
+  EXPECT_EQ(client_.dispatcher_state_, Client::DispatcherState::IDLE);
+  EXPECT_EQ(client_.rsi_state_, Client::RsiState::SAMPLING);
   EXPECT_EQ(handler_->sampling_count, 1);
   EXPECT_TRUE(handler_->errors.empty());
 }
@@ -208,6 +215,27 @@ TEST_F(MxaRsiStart, CancelStopsAPendingStart)
   EXPECT_TRUE(client_.IsRsiCancelled());
 }
 
+TEST_F(MxaRsiStart, SamplingCallbackCanRequestCancellation)
+{
+  class CancelOnSampling : public EventHandler
+  {
+  public:
+    explicit CancelOnSampling(Client & client) : client_(client) {}
+    void OnSampling() override { client_.RequestRsiCancel(); }
+    void OnError(const std::string &) override {}
+
+  private:
+    Client & client_;
+  };
+
+  client_.RegisterEventHandler(std::make_unique<CancelOnSampling>(client_));
+  StartRsi();
+  Cycles(5);
+
+  EXPECT_EQ(issued_.size(), 1u);
+  EXPECT_TRUE(CancelPending());
+}
+
 TEST_F(MxaRsiStart, CancelRequestReturnsImmediately)
 {
   // No link: the client was never set up, so no keep-alive thread runs
@@ -219,8 +247,8 @@ TEST_F(MxaRsiStart, CancelRequestReturnsImmediately)
 
   EXPECT_EQ(status.return_code, kuka::external::control::ReturnCode::OK);
   EXPECT_LT(elapsed, std::chrono::milliseconds(1));
-  EXPECT_FALSE(client_.start_rsi_);
-  EXPECT_TRUE(client_.cancel_requested_);
+  EXPECT_EQ(client_.rsi_state_, Client::RsiState::STOPPING);
+  EXPECT_TRUE(CancelPending());
   EXPECT_FALSE(client_.IsRsiCancelled());
 }
 
@@ -238,8 +266,8 @@ TEST_F(MxaRsiStart, CancelIsFinishedByTheKeepAliveThread)
 
   ASSERT_EQ(cancels_.size(), 1u);
   EXPECT_TRUE(client_.IsRsiCancelled());
-  EXPECT_FALSE(client_.cancel_requested_);
-  EXPECT_FALSE(client_.rsi_started_);
+  EXPECT_FALSE(CancelPending());
+  EXPECT_EQ(client_.rsi_state_, Client::RsiState::IDLE);
   EXPECT_FALSE(KRC_AXISGROUPREFARR[kAxisGroup].AUTEXTCONTROL.MOVE_ENABLE);
 
   Cycles(50);
@@ -293,25 +321,21 @@ TEST_F(MxaRsiStart, BlockingCancelWaitsForTheKeepAliveThread)
   // CancelRSI waits for the keep-alive thread, which this test stands in for
   std::thread cancel([this] { client_.CancelRSI(); });
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-  while (!client_.cancel_requested_ && std::chrono::steady_clock::now() < deadline)
+  while (!CancelPending() && std::chrono::steady_clock::now() < deadline)
   {
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
-  const bool cancel_requested = client_.cancel_requested_;
+  const bool cancel_requested = CancelPending();
   if (cancel_requested)
   {
     Cycles(Client::kRsiCancelHoldCycles + 5);
-  }
-  else
-  {
-    client_.SetToCancelled();
   }
   cancel.join();
 
   ASSERT_TRUE(cancel_requested);
   EXPECT_EQ(cancels_.size(), 1u);
   EXPECT_TRUE(client_.IsRsiCancelled());
-  EXPECT_FALSE(client_.rsi_started_);
+  EXPECT_EQ(client_.rsi_state_, Client::RsiState::IDLE);
 }
 
 TEST_F(MxaRsiStart, DoneEndsTheStart)
@@ -324,7 +348,7 @@ TEST_F(MxaRsiStart, DoneEndsTheStart)
   Cycles(50);
 
   EXPECT_EQ(issued_.size(), 1u);
-  EXPECT_FALSE(client_.start_rsi_);
+  EXPECT_EQ(client_.rsi_state_, Client::RsiState::COMPLETE);
   EXPECT_TRUE(handler_->errors.empty());
 }
 
@@ -438,14 +462,32 @@ TEST_F(MxaRsiStart, StoppedDispatcherIsStartedBeforeTheCommand)
   StartRsi();
   Cycles(10);
   EXPECT_TRUE(issued_.empty());
-  EXPECT_TRUE(client_.start_cmd_dispatcher_);
+  EXPECT_NE(client_.dispatcher_state_, Client::DispatcherState::IDLE);
   EXPECT_TRUE(group.KRCCONTROL.RESET);
 
   group.AUTEXTSTATE.PRO_ACT = true;
   Cycles(50);
 
   EXPECT_EQ(issued_.size(), 1u);
-  EXPECT_FALSE(client_.start_cmd_dispatcher_);
+  EXPECT_EQ(client_.dispatcher_state_, Client::DispatcherState::IDLE);
+}
+
+TEST_F(MxaRsiStart, ResetArmedDuringDispatcherStartCancelsTheProgram)
+{
+  auto & group = KRC_AXISGROUPREFARR[kAxisGroup];
+  group.AUTEXTSTATE.PRO_ACT = false;
+  group.AUTEXTSTATE.STOPMESS = true;
+  client_.mxa_wrapper_.mxa_init_._DONE = true;
+  StartRsi();
+  Cycles(10);
+  ASSERT_EQ(client_.dispatcher_state_, Client::DispatcherState::STARTING);
+  ASSERT_TRUE(cancels_.empty());
+
+  client_.reset_before_start_ = true;
+  Cycles(5);
+
+  EXPECT_EQ(cancels_.size(), 1u);
+  EXPECT_TRUE(issued_.empty());
 }
 
 }  // namespace
