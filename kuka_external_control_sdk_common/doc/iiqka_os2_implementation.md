@@ -45,6 +45,22 @@ However, there are methods that are only available for iiQKA.OS2 with EKI or mxA
 
 All other methods work as described in the generic `IRobot` interface description.
 
+### mxA connection and recovery
+
+Only one mxA client can be set up per process because the mxA function blocks share
+axis-group state. After a new or interrupted link, starting the dispatcher may cancel
+the robot program to clear a stop; it does not resume interrupted motion.
+
+The application must bound its wait for the first RSI packet; an unacknowledged
+or aborted start is not automatically retried.
+
+`CancelRsiProgram()` waits up to one second and returns `TIMEOUT` if cancellation
+is not confirmed. Cancellation remains pending and a new start is rejected until
+it completes. For non-blocking use, call `RequestRsiProgramCancel()` and poll
+`IsRsiProgramCancelled()`. An mxA status handler can also override
+`OnTelegramReceived()` to observe every received telegram; this callback runs on
+the keep-alive thread and must not block or throw.
+
 If you wish to look into the implementation, you may want to start with [`robot_interface.h`](../../kuka_external_control_sdk_iiqka2/include/kuka/external-control-sdk/kss/eki/robot_interface.h).
 
 ## Convenience Wrapper Class

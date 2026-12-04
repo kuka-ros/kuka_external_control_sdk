@@ -47,7 +47,12 @@ public:
 
   Status SetCycleTime(CycleTime cycle_time) override;
 
+  // Waits up to one second for the controller to confirm cancellation.
   Status CancelRsiProgram() override;
+
+  Status RequestRsiProgramCancel() override;
+
+  bool IsRsiProgramCancelled() const override;
 
   Status RegisterEventHandlerExtension(std::unique_ptr<IEventHandlerExtension> && extension);
 

@@ -16,6 +16,7 @@
 #define KUKA__EXTERNAL_CONTROL_SDK__KSS__MXA__MXA_WRAPPER_H_
 
 #include <array>
+#include <cstdint>
 #include "kuka/external-control-sdk/kss/brake_test.h"
 #include "mxAutomation.h"
 
@@ -134,12 +135,14 @@ public:
   // Start robot interpreter of mxA
   BLOCKRESULT startMxAServer()
   {
+    // KRC_AUTOSTART confirms with its own pulse. Another pulse train ORed into
+    // CONF_MESS can keep the bit high through the confirm, and the KRC needs an edge
+    krc_error_.MESSAGERESET = false;
+    mxa_aut_ext_.CONF_MESS = false;
     mxa_aut_ext_.MOVE_ENABLE = true;
+    // KRC_AUTOSTART checks the written MOVE_ENABLE, which a cancel left off this cycle
+    mxa_aut_ext_.OnCycle();
 
-    // Reset execute flag for every new sever start, as after cancel it might
-    // not get reset
-    mxa_tech_function_m_.EXECUTECMD = false;
-    mxa_tech_function_m_.OnCycle();
     if (mxa_auto_start_.RESETVALID)
     {
       mxa_auto_start_.EXECUTERESET = true;
@@ -153,17 +156,42 @@ public:
       mxa_auto_start_.OnCycle();
       return BLOCKRESULT(error_id);
     }
-    else if (mxa_auto_start_.DONE)
+    // The reset only runs while the dispatcher is stopped, so a running
+    // dispatcher with no reset in flight is already started
+    else if (mxa_auto_start_.DONE || (!mxa_auto_start_.EXECUTERESET && mxa_auto_start_.DISPACTIVE))
     {
       mxa_auto_start_.EXECUTERESET = false;
       mxa_auto_start_.OnCycle();
-      // Reset message reset flag after successful server start to avoid getting
-      // it stuck
-      krc_error_.MESSAGERESET = false;
-      mxa_aut_ext_.CONF_MESS = false;
       return BLOCKRESULT(BLOCKSTATE(BLOCKSTATE::DONE));
     }
     return BLOCKRESULT(BLOCKSTATE(BLOCKSTATE::ACTIVE));
+  }
+
+  // Abandon a dispatcher start in flight, so the next start runs KRC_AUTOSTART from the beginning
+  void stopAutoStart()
+  {
+    mxa_auto_start_.EXECUTERESET = false;
+    mxa_auto_start_.OnCycle();
+  }
+
+  // KRC_AUTOSTART is confirming a stop message; a message that needs a program reset stays here
+  bool autoStartConfirmingStopMessage() const
+  {
+    return mxa_auto_start_.EXECUTERESET && mxa_auto_start_.State() == AUTOSTART_STATE_CONFMESS;
+  }
+
+  // Abandon a cancel that was not reported in time
+  void stopCancel()
+  {
+    mxa_tech_function_s_.EXECUTECMD = false;
+    mxa_tech_function_s_.OnCycle();
+  }
+
+  // Drop the execute flag so the next processRSI call makes a new rising edge
+  void resetRSI()
+  {
+    mxa_tech_function_m_.EXECUTECMD = false;
+    mxa_tech_function_m_.OnCycle();
   }
 
   // Only works with Techfunction extension
@@ -263,15 +291,13 @@ public:
 
     if (mxa_tech_function_m_.ERROR)
     {
-      const auto error_id = mxa_tech_function_m_.ERRORID;
-      mxa_tech_function_m_.EXECUTECMD = false;
-      mxa_tech_function_m_.OnCycle();
+      const int error_id = static_cast<int>(mxa_tech_function_m_.ERRORID);
+      resetRSI();
       return BLOCKRESULT(error_id);
     }
     else if (mxa_tech_function_m_.DONE)
     {
-      mxa_tech_function_m_.EXECUTECMD = false;
-      mxa_tech_function_m_.OnCycle();
+      resetRSI();
       return BLOCKRESULT(BLOCKSTATE(BLOCKSTATE::DONE));
     }
     return BLOCKRESULT(BLOCKSTATE(BLOCKSTATE::ACTIVE));
@@ -352,6 +378,16 @@ public:
 
   bool robotStopped() const { return mxa_aut_ext_.ROB_STOPPED; }
 
+  bool stopMessageActive() const { return mxa_aut_ext_.STOPMESS; }
+
+  // The write block gates MOVE_ENABLE on the link and on any latched error, so
+  // the sent bit can differ from the Automatic External input
+  bool moveEnableSent() const
+  {
+    return krc_write_.KRC4_OUTPUT != nullptr &&
+           IsBitSet(krc_write_.KRC4_OUTPUT[MOVE_ENABLE_BYTE], MOVE_ENABLE_BIT);
+  }
+
   bool brakeTestRequested() const
   {
     return KRC_AXISGROUPREFARR[DEFAULT_AXISGROUP_ID].AUTEXTSTATE.BRAKETEST_REQ_INT;
@@ -429,6 +465,10 @@ private:
   std::array<float, TECH_FUNC_PARAM_COUNT + 1> real_array_;
 
   static constexpr int DEFAULT_AXISGROUP_ID = 1;
+  static constexpr int AUTOSTART_STATE_CONFMESS = 3;
+  // Where KRC_WRITEAXISGROUP puts MOVE_ENABLE in the telegram
+  static constexpr int MOVE_ENABLE_BYTE = 1;
+  static constexpr int MOVE_ENABLE_BIT = 3;
 };
 }  // namespace kuka::external::control::kss::mxa
 
