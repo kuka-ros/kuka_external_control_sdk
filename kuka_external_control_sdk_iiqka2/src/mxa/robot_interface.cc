@@ -61,7 +61,11 @@ Status Robot::StopControlling()
   }
 
   Status rsi_stop_ret = kuka::external::control::kss::rsi::Robot::StopControlling();
-  CancelRsiProgram();
+  const auto cancel_ret = CancelRsiProgram();
+  if (cancel_ret.return_code != ReturnCode::OK)
+  {
+    return cancel_ret;
+  }
 
   return rsi_stop_ret.return_code == ReturnCode::OK
            ? Status{ReturnCode::OK, "RSI stopped"}
@@ -77,6 +81,18 @@ Status Robot::CancelRsiProgram()
   }
   return cancel_rsi_ret;
 }
+
+Status Robot::RequestRsiProgramCancel()
+{
+  Status cancel_rsi_ret = client_.RequestRsiCancel();
+  if (cancel_rsi_ret.return_code == ReturnCode::OK)
+  {
+    rsi_running_ = false;
+  }
+  return cancel_rsi_ret;
+}
+
+bool Robot::IsRsiProgramCancelled() const { return client_.IsRsiCancelled(); }
 
 Status Robot::SendControlSignal()
 {
@@ -129,7 +145,7 @@ Status Robot::RegisterStatusResponseHandler(std::unique_ptr<IStatusUpdateHandler
 
 Status Robot::RequestBrakeTest()
 {
-  if (rsi_running_)
+  if (rsi_running_ && !client_.IsRsiCancelled())
   {
     return {ReturnCode::ERROR, "Cannot request a brake test while RSI is running"};
   }

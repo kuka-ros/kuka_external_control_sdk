@@ -36,7 +36,9 @@
 namespace kuka::external::control::kss::mxa
 {
 
-// Class for communicating with the KRC via MXA
+// Class for communicating with the KRC via MXA. The mxA blocks keep their link
+// state in one process-wide axis group array, so only one Client may be set up
+// in a process at a time; Setup refuses a second one
 class Client
 {
 public:
@@ -50,8 +52,15 @@ public:
   // Starts RSI unless a brake test or its cleanup cancellation is pending.
   Status StartRSI(ControlMode control_mode, CycleTime cycle_time);
 
-  // Cancels RSI program and calls ResetRSI
+  // Waits up to one second for cancellation; use the request API for polling.
   Status CancelRSI();
+
+  // Starts the cancel on the keep-alive thread and returns at once. Poll
+  // IsRsiCancelled before the next StartRSI
+  Status RequestRsiCancel();
+
+  // True once the requested cancel is done and the client is reset
+  bool IsRsiCancelled() const;
 
   // Reset class to be able to start RSI again
   void ResetRSI();
@@ -82,10 +91,30 @@ private:
   // Start keep-alive thread
   void StartKeepAliveThread();
 
-  std::optional<int> CheckRosRuntimeVersion(mxAWrapper::VersionResult & version_result);
+  bool ReceiveTelegram(int tick, bool connected);
 
-  void UpdateBrakeTestStatus(
-    BrakeTestStatus previous_status, const std::optional<BLOCKRESULT> & startup_result);
+  void ProcessMxaCycle(mxAWrapper::VersionResult & version_result);
+
+  void ReportMxaError(int error_code, int runtime_major_version);
+
+  void HandleBrakeTest();
+
+  void DispatchStatusUpdate(StatusUpdate & previous_status, bool & status_dispatched);
+
+  // One keep-alive cycle of the dispatcher start and the RSI start command
+  void HandleRsiStart();
+
+  // Cancels the robot program before a dispatcher start when one is due.
+  // Returns true once the dispatcher start may run
+  bool ResetProgramBeforeStart();
+
+  // One keep-alive cycle of a requested cancel
+  void HandleRsiCancel();
+
+  // Requires state_mutex_.
+  void ResetRsiState();
+
+  std::optional<int> CheckRosRuntimeVersion(mxAWrapper::VersionResult & version_result);
 
   // UDP communication
   std::unique_ptr<os::core::udp::communication::Publisher> udp_publisher_;
@@ -121,24 +150,62 @@ private:
 
   mxAWrapper mxa_wrapper_;
 
-  std::atomic<bool> start_cmd_dispatcher_{false};
-  std::atomic<bool> start_rsi_{false};
-  std::atomic<bool> rsi_started_{false};
-  std::atomic<bool> rsi_started_notification_sent_{false};
+  static std::atomic<bool> instance_active_;
+  bool owns_instance_ = false;
+
+  // A $CORRECTION stop is cleared only by a program reset, so the dispatcher
+  // start cancels the program first after a new or a lost link
+  std::atomic<bool> reset_before_start_{false};
+  enum class DispatcherState
+  {
+    IDLE,
+    REQUESTED,
+    RESETTING_PROGRAM,
+    WAITING_FOR_DISPATCHER,
+    STARTING
+  };
+  enum class RsiState
+  {
+    IDLE,
+    STARTING,
+    SAMPLING,
+    COMPLETE,
+    STOPPING
+  };
+  enum class CancelState
+  {
+    IDLE,
+    HOLDING,
+    CANCELLING,
+    COMPLETE
+  };
+  // These states and their counters are shared by API callers and the keep-alive thread.
+  mutable std::mutex state_mutex_;
+  DispatcherState dispatcher_state_ = DispatcherState::IDLE;
+  RsiState rsi_state_ = RsiState::IDLE;
+  CancelState cancel_state_ = CancelState::IDLE;
+  int pre_start_cycles_ = 0;
+  // Above the longest cancel seen on hardware
+  static constexpr int kPreStartCancelTimeoutCycles = 125;
+  static constexpr int kDispatcherFreeTimeoutCycles = 125;
+  // Above a healthy confirm; a needless reset still fits the driver's first-read bound
+  static constexpr int kStopMessageConfirmCycles = 125;
+  int stop_message_cycles_ = 0;
+  bool stop_message_reset_used_ = false;
   std::atomic<bool> connected_notification_sent_{false};
 
-  std::atomic<bool> cancel_requested_{false};
-  bool cancelled_{false};
-  std::mutex cancel_finished_mutex_;
+  // Let the RSI program end before the interpreter is stopped, about 50 ms
+  static constexpr int kRsiCancelHoldCycles = 12;
+  int rsi_cancel_hold_cycles_ = 0;
   std::condition_variable cancel_finished_cv_;
-
-  void SetToCancelled();
+  // Upper bound on the destructor's cancel wait, so a down mxA link cannot
+  // block destruction forever
+  static constexpr std::chrono::milliseconds kCancelTimeout{1000};
 
   std::unique_ptr<IEventHandlerExtension> event_handler_extension_;
 
   std::unique_ptr<IStatusUpdateHandler> status_update_handler_;
 
-  std::mutex brake_test_mutex_;
   std::atomic<BrakeTestStatus> brake_test_status_{};
 
   CycleTime cycle_time_ = CycleTime::UNSPECIFIED;
