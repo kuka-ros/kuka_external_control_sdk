@@ -19,6 +19,7 @@
 #include <memory>
 
 #include "kuka/external-control-sdk/common/irobot.h"
+#include "kuka/external-control-sdk/kss/brake_test.h"
 #include "kuka/external-control-sdk/kss/configuration.h"
 #include "kuka/external-control-sdk/kss/initialization_data.h"
 #include "kuka/external-control-sdk/kss/message_builder.h"
@@ -77,6 +78,9 @@ public:
   {
     return {ReturnCode::UNSUPPORTED, error_text};
   }
+  virtual Status RequestBrakeTest() { return {ReturnCode::UNSUPPORTED, error_text}; }
+  virtual void ResetBrakeTestStatus() {}
+  virtual BrakeTestStatus GetBrakeTestStatus() const { return {}; }
 
   uint64_t getDelay() const { return last_motion_state_.GetDelay(); }
 

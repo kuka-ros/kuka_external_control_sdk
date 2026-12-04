@@ -575,6 +575,62 @@ TEST_F(KSSControlSignal, TestFillEverything6Dof)
   EXPECT_STREQ(control_signal.CreateXMLString(543265442, true).value().data(), expected_xml);
 }
 
+TEST_F(KSSControlSignal, TestJointValueGettersPreserveOrderAndStopAtDof)
+{
+  ControlSignalXmlConfiguration xml_cfg;
+  xml_cfg.include_velocity_values = true;
+  xml_cfg.include_torque_values = true;
+  ControlSignal control_signal(kFixSixAxes, {}, GetJointConfig(0, kFixSixAxes), xml_cfg);
+
+  struct Command
+  {
+    double value;
+  };
+  const std::vector<Command> commands = {{3.0}, {1.0}, {6.0}, {2.0}, {5.0}, {4.0}, {99.0}};
+  const double radians_per_degree = std::acos(-1.0) / 180.0;
+  std::size_t position_calls = 0;
+  std::size_t velocity_calls = 0;
+  std::size_t torque_calls = 0;
+
+  control_signal.AddJointPositionValues(
+    commands.cbegin(), commands.cend(),
+    [radians_per_degree, &position_calls](const Command & command)
+    {
+      ++position_calls;
+      return command.value * radians_per_degree;
+    });
+  control_signal.AddVelocityValues(
+    commands.cbegin(), commands.cend(),
+    [radians_per_degree, &velocity_calls](const Command & command)
+    {
+      ++velocity_calls;
+      return -command.value * radians_per_degree;
+    });
+  control_signal.AddTorqueValues(
+    commands.cbegin(), commands.cend(),
+    [&torque_calls](const Command & command)
+    {
+      ++torque_calls;
+      return command.value;
+    });
+
+  EXPECT_EQ(position_calls, kFixSixAxes);
+  EXPECT_EQ(velocity_calls, kFixSixAxes);
+  EXPECT_EQ(torque_calls, kFixSixAxes);
+
+  const char * expected_xml =
+    "<Sen Type=\"KROSHU\"><Stop>0</Stop>"
+    "<AK A1=\"3.000000\" A2=\"1.000000\" A3=\"6.000000\" A4=\"2.000000\" "
+    "A5=\"5.000000\" A6=\"4.000000\"/>"
+    "<VK A1=\"-3.000000\" A2=\"-1.000000\" A3=\"-6.000000\" A4=\"-2.000000\" "
+    "A5=\"-5.000000\" A6=\"-4.000000\"/>"
+    "<TK A1=\"3.000000\" A2=\"1.000000\" A3=\"6.000000\" A4=\"2.000000\" "
+    "A5=\"5.000000\" A6=\"4.000000\"/><IPOC>0</IPOC></Sen>";
+  const auto xml = control_signal.CreateXMLString(0);
+  ASSERT_TRUE(xml.has_value());
+  EXPECT_EQ(xml.value(), expected_xml);
+}
+
 TEST_F(KSSControlSignal, TestTorqueValuesAreNotIncludedByDefault)
 {
   ControlSignal control_signal(kFixSixAxes, {}, GetJointConfig(0, kFixSixAxes));
@@ -860,6 +916,33 @@ TEST_F(KSSControlSignal, TestGpioSerialization)
     "<GPIO b_out=\"1\" analog_out=\"12.500000\" count_out=\"42\"/>"
     "<IPOC>21</IPOC></Sen>";
   EXPECT_STREQ(control_signal_with_gpio.CreateXMLString(21).value().data(), expected_xml_with_gpio);
+}
+
+TEST_F(KSSControlSignal, TestGpioValueGetterExtractsCommandValue)
+{
+  const std::vector<kuka::external::control::kss::GPIOConfiguration> gpio_configs = {
+    {"analog_out", kuka::external::control::GPIOValueType::DOUBLE},
+  };
+  ControlSignal control_signal(kFixSixAxes, gpio_configs, GetJointConfig(0, kFixSixAxes));
+  struct Command
+  {
+    double value;
+  };
+  const std::vector<Command> commands = {{12.5}};
+  std::size_t calls = 0;
+
+  EXPECT_TRUE(control_signal.AddGPIOValues(
+    commands.cbegin(), commands.cend(),
+    [&calls](const Command & command)
+    {
+      ++calls;
+      return command.value;
+    }));
+
+  EXPECT_EQ(calls, 1u);
+  const auto & gpios = control_signal.GetGPIOValues();
+  ASSERT_EQ(gpios.size(), 1u);
+  EXPECT_EQ(gpios[0]->GetDoubleValue(), 12.5);
 }
 
 TEST_F(KSSControlSignal, TestLargeNumericValuesAreSerializedCompletely)

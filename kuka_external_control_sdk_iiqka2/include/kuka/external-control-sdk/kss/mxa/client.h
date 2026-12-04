@@ -47,7 +47,7 @@ public:
   // Initiates MXA connection and starts keep-alive thread
   Status Setup();
 
-  // Starts RSI program
+  // Starts RSI unless a brake test or its cleanup cancellation is pending.
   Status StartRSI(ControlMode control_mode, CycleTime cycle_time);
 
   // Cancels RSI program and calls ResetRSI
@@ -69,11 +69,23 @@ public:
 
   Status RegisterStatusUpdateHandler(std::unique_ptr<IStatusUpdateHandler> && handler);
 
+  // Dispatcher startup failures end the attempt with ERROR and its error code.
+  // Dispatcher startup continues to retry independently of the brake-test status.
+  Status RequestBrakeTest();
+
+  // Clear a finished brake-test status, including a startup error.
+  void ResetBrakeTestStatus();
+
+  BrakeTestStatus GetBrakeTestStatus() const;
+
 private:
   // Start keep-alive thread
   void StartKeepAliveThread();
 
   std::optional<int> CheckRosRuntimeVersion(mxAWrapper::VersionResult & version_result);
+
+  void UpdateBrakeTestStatus(
+    BrakeTestStatus previous_status, const std::optional<BLOCKRESULT> & startup_result);
 
   // UDP communication
   std::unique_ptr<os::core::udp::communication::Publisher> udp_publisher_;
@@ -125,6 +137,9 @@ private:
   std::unique_ptr<IEventHandlerExtension> event_handler_extension_;
 
   std::unique_ptr<IStatusUpdateHandler> status_update_handler_;
+
+  std::mutex brake_test_mutex_;
+  std::atomic<BrakeTestStatus> brake_test_status_{};
 
   CycleTime cycle_time_ = CycleTime::UNSPECIFIED;
   ControlMode control_mode_ = ControlMode::UNSPECIFIED;

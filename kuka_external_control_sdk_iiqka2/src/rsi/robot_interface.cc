@@ -33,7 +33,9 @@ Status Robot::Setup()
 {
   if (!endpoint_.Setup(config_.client_ip, config_.client_port))
   {
-    return {ReturnCode::ERROR, "Setup of RSI UDP endpoint failed"};
+    return {
+      ReturnCode::ERROR,
+      "Setup of RSI UDP endpoint failed! Check client IP and port configuration"};
   }
 
   return {ReturnCode::OK, "Necessary network setup succeeded"};

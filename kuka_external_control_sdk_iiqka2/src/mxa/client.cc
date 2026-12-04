@@ -14,6 +14,7 @@
 
 #include "kuka/external-control-sdk/kss/mxa/client.h"
 
+#include <algorithm>
 #include <cstring>
 
 AXIS_GROUP_REF KRC_AXISGROUPREFARR[6];
@@ -53,19 +54,22 @@ Client::~Client()
 
 Status Client::Setup()
 {
+  brake_test_status_.store({});
+
   auto pub_setup_ret = udp_publisher_->Setup();
   if (pub_setup_ret != os::core::udp::communication::Publisher::ErrorCode::kSuccess)
   {
-    return {
-      ReturnCode::ERROR, "UDP publisher setup failed with code " + static_cast<int>(pub_setup_ret)};
+    const auto message =
+      "UDP publisher setup failed with code " + std::to_string(static_cast<int>(pub_setup_ret));
+    return {ReturnCode::ERROR, message.c_str()};
   }
 
   auto sub_setup_ret = udp_subscriber_->Setup();
   if (sub_setup_ret != os::core::udp::communication::Publisher::ErrorCode::kSuccess)
   {
-    return {
-      ReturnCode::ERROR,
-      "UDP subscriber setup failed with code " + static_cast<int>(sub_setup_ret)};
+    const auto message =
+      "UDP subscriber setup failed with code " + std::to_string(static_cast<int>(sub_setup_ret));
+    return {ReturnCode::ERROR, message.c_str()};
   }
 
   StartKeepAliveThread();
@@ -90,14 +94,22 @@ Status Client::RegisterEventHandler(std::unique_ptr<EventHandler> && event_handl
 
 Status Client::StartRSI(ControlMode control_mode, CycleTime cycle_time)
 {
-  // Start CMD dispatcher on first start
-  start_cmd_dispatcher_ = true;
-  start_rsi_ = true;
+  std::lock_guard<std::mutex> lock(brake_test_mutex_);
+  if (IsPending(brake_test_status_.load().state))
+  {
+    return {ReturnCode::ERROR, "Cannot start RSI while a brake test is pending or running"};
+  }
+  if (cancel_requested_)
+  {
+    return {ReturnCode::ERROR, "Cannot start RSI while program cancellation is pending"};
+  }
 
   control_mode_ = control_mode;
   cycle_time_ = cycle_time;
   rsi_started_notification_sent_ = false;
   rsi_started_ = true;
+  start_cmd_dispatcher_ = true;
+  start_rsi_ = true;
 
   return event_handler_set_
            ? Status{ReturnCode::OK, "RSI program start requested"}
@@ -122,6 +134,8 @@ Status Client::CancelRSI()
 
 void Client::SetToCancelled()
 {
+  cancel_requested_ = false;
+
   {
     std::lock_guard<std::mutex> cancel_lock(cancel_finished_mutex_);
     cancelled_ = true;
@@ -131,7 +145,6 @@ void Client::SetToCancelled()
 
 void Client::ResetRSI()
 {
-  cancel_requested_ = false;
   rsi_started_ = false;
   start_cmd_dispatcher_ = false;
   start_rsi_ = false;
@@ -140,6 +153,40 @@ void Client::ResetRSI()
 void Client::TurnOnDrives() { mxa_wrapper_.drivesOn(); }
 
 void Client::TurnOffDrives() { mxa_wrapper_.drivesOff(); }
+
+Status Client::RequestBrakeTest()
+{
+  std::lock_guard<std::mutex> lock(brake_test_mutex_);
+  if (rsi_started_ || start_rsi_)
+  {
+    return {ReturnCode::ERROR, "Cannot request a brake test while RSI is running"};
+  }
+
+  auto current_status = brake_test_status_.load();
+  if (
+    current_status.state == BrakeTestState::REQUESTED ||
+    current_status.state == BrakeTestState::PREPARING ||
+    current_status.state == BrakeTestState::RUNNING)
+  {
+    return {ReturnCode::WARN, "Brake test already pending or running"};
+  }
+
+  brake_test_status_.store({BrakeTestState::REQUESTED, 0});
+  start_cmd_dispatcher_ = true;
+  return {ReturnCode::OK, "Brake test requested"};
+}
+
+BrakeTestStatus Client::GetBrakeTestStatus() const { return brake_test_status_.load(); }
+
+void Client::ResetBrakeTestStatus()
+{
+  std::lock_guard<std::mutex> lock(brake_test_mutex_);
+  auto status = brake_test_status_.load();
+  if (IsFinished(status.state))
+  {
+    brake_test_status_.compare_exchange_strong(status, BrakeTestStatus{});
+  }
+}
 
 Status Client::RegisterEventHandlerExtension(std::unique_ptr<IEventHandlerExtension> && extension)
 {
@@ -195,6 +242,73 @@ std::optional<int> Client::CheckRosRuntimeVersion(mxAWrapper::VersionResult & ve
   }
 
   return std::nullopt;
+}
+
+void Client::UpdateBrakeTestStatus(
+  BrakeTestStatus previous_status, const std::optional<BLOCKRESULT> & startup_result)
+{
+  std::lock_guard<std::mutex> lock(brake_test_mutex_);
+  const auto current_status = brake_test_status_.load();
+  if (
+    current_status.state != previous_status.state ||
+    current_status.error_code != previous_status.error_code)
+  {
+    return;
+  }
+
+  auto status = previous_status;
+
+  if (
+    (status.state == BrakeTestState::REQUESTED || status.state == BrakeTestState::PREPARING) &&
+    startup_result && startup_result->block_state == BLOCKSTATE::ERROR)
+  {
+    status = {BrakeTestState::ERROR, startup_result->error_code};
+  }
+  else
+  {
+    switch (status.state)
+    {
+      case BrakeTestState::REQUESTED:
+        status.state = BrakeTestState::PREPARING;
+        break;
+
+      case BrakeTestState::PREPARING:
+        if (start_cmd_dispatcher_ || !mxa_wrapper_.isServerActive())
+        {
+          break;
+        }
+
+        {
+          const auto prepare_result = mxa_wrapper_.prepareBrakeTest();
+          if (prepare_result.block_state == BLOCKSTATE::ERROR)
+          {
+            status.state = BrakeTestState::ERROR;
+            status.error_code = prepare_result.error_code;
+          }
+          else if (prepare_result.block_state == BLOCKSTATE::DONE)
+          {
+            status.state = BrakeTestState::RUNNING;
+          }
+        }
+        break;
+
+      case BrakeTestState::RUNNING:
+        status = mxa_wrapper_.processBrakeTest();
+        break;
+
+      default:
+        break;
+    }
+  }
+
+  if (!IsFinished(previous_status.state) && IsFinished(status.state))
+  {
+    mxa_wrapper_.moveDisable();
+    cancel_requested_ = true;
+    mxa_wrapper_.drivesOff();
+  }
+
+  brake_test_status_.compare_exchange_strong(previous_status, status);
 }
 
 void Client::StartKeepAliveThread()
@@ -300,10 +414,12 @@ void Client::StartKeepAliveThread()
           // ----------------------------------------------------------------------------
           // AutoStart - sets existing signals of AutomaticExternal in the correct
           // sequence - used to activate AutExt block easier...
+          const auto previous_brake_test_status = brake_test_status_.load();
+          std::optional<BLOCKRESULT> startup_result;
           if (start_cmd_dispatcher_)
           {
-            auto result = mxa_wrapper_.startMxAServer();
-            if (result.block_state == BLOCKSTATE::DONE)
+            startup_result = mxa_wrapper_.startMxAServer();
+            if (startup_result->block_state == BLOCKSTATE::DONE)
             {
               start_cmd_dispatcher_ = false;
             }
@@ -336,6 +452,8 @@ void Client::StartKeepAliveThread()
             }
           }
 
+          UpdateBrakeTestStatus(previous_brake_test_status, startup_result);
+
           // Before writing the output buffer, send status update
           if (status_update_handler_ != nullptr)
           {
@@ -348,6 +466,8 @@ void Client::StartKeepAliveThread()
             status_update.motion_possible_ = mxa_wrapper_.motionPossible();
             status_update.operation_mode_ = static_cast<OperationMode>(mxa_wrapper_.getOpMode());
             status_update.robot_stopped_ = mxa_wrapper_.robotStopped();
+            status_update.brake_test_requested_ = mxa_wrapper_.brakeTestRequested();
+            status_update.brake_test_warning_ = mxa_wrapper_.brakeTestWarning();
             if (status_update != prev_status_update)
             {
               status_update_handler_->OnStatusUpdateReceived(status_update);

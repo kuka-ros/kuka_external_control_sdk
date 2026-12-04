@@ -78,6 +78,16 @@ public:
     }
   }
 
+  template <typename InputIt, typename ValueGetter>
+  void AddJointPositionValues(InputIt first, InputIt last, ValueGetter value_getter)
+  {
+    if (first != last)
+    {
+      has_positions_ = true;
+      AddValues(joint_position_values_, first, last, value_getter);
+    }
+  }
+
   template <typename InputIt>
   void AddTorqueValues(InputIt first, InputIt last)
   {
@@ -88,6 +98,16 @@ public:
     }
   }
 
+  template <typename InputIt, typename ValueGetter>
+  void AddTorqueValues(InputIt first, InputIt last, ValueGetter value_getter)
+  {
+    if (first != last)
+    {
+      has_torques_ = true;
+      AddValues(joint_torque_values_, first, last, value_getter);
+    }
+  }
+
   template <typename InputIt>
   void AddVelocityValues(InputIt first, InputIt last)
   {
@@ -95,6 +115,16 @@ public:
     {
       has_velocities_ = true;
       AddValues(joint_velocity_values_, first, last);
+    }
+  }
+
+  template <typename InputIt, typename ValueGetter>
+  void AddVelocityValues(InputIt first, InputIt last, ValueGetter value_getter)
+  {
+    if (first != last)
+    {
+      has_velocities_ = true;
+      AddValues(joint_velocity_values_, first, last, value_getter);
     }
   }
 
@@ -137,6 +167,19 @@ public:
     return true;
   }
 
+  template <typename InputIt, typename ValueGetter>
+  bool AddGPIOValues(InputIt first, InputIt last, ValueGetter value_getter)
+  {
+    for (size_t i = 0; i < gpio_values_.size() && first != last; i++, ++first)
+    {
+      if (!gpio_values_.at(i)->SetValue(value_getter(*first)))
+      {
+        return false;
+      }
+    }
+    return true;
+  }
+
   std::vector<std::unique_ptr<BaseGPIOValue>> const & GetGPIOValues() const { return gpio_values_; }
 
 protected:
@@ -163,6 +206,16 @@ private:
     for (size_t i = 0; i < dof_ && first != last; ++i, ++first)
     {
       AddToVector(output[i], *first);
+    }
+  }
+
+  template <typename InputIt, typename ValueGetter>
+  void AddValues(
+    std::vector<double> & output, InputIt first, InputIt last, ValueGetter value_getter)
+  {
+    for (size_t i = 0; i < dof_ && first != last; ++i, ++first)
+    {
+      AddToVector(output[i], value_getter(*first));
     }
   }
 

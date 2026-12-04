@@ -74,6 +74,11 @@ if(BUILD_TESTING)
     test/test_eki_client_parsing.cc
   )
 
+  add_executable(
+    test_mxa_brake_test_startup
+    test/test_mxa_brake_test_startup.cc
+  )
+
   target_link_libraries(
     test_iiqka2_message_builder
     GTest::gtest_main
@@ -83,6 +88,13 @@ if(BUILD_TESTING)
 
   target_link_libraries(
     test_eki_client_parsing
+    GTest::gtest_main
+    ${target_name}
+    GTest::gtest
+  )
+
+  target_link_libraries(
+    test_mxa_brake_test_startup
     GTest::gtest_main
     ${target_name}
     GTest::gtest
@@ -101,10 +113,12 @@ if(BUILD_TESTING)
 
   target_compile_features(test_iiqka2_message_builder INTERFACE cxx_std_17 PRIVATE cxx_std_17)
   target_compile_features(test_eki_client_parsing INTERFACE cxx_std_17 PRIVATE cxx_std_17)
+  target_compile_features(test_mxa_brake_test_startup INTERFACE cxx_std_17 PRIVATE cxx_std_17)
 
   include(GoogleTest)
   gtest_discover_tests(test_iiqka2_message_builder)
   gtest_discover_tests(test_eki_client_parsing)
+  gtest_discover_tests(test_mxa_brake_test_startup)
 endif()
 
 install(TARGETS ${target_name} EXPORT SdkExport

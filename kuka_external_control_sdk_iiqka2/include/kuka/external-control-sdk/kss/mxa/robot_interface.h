@@ -53,6 +53,12 @@ public:
 
   Status RegisterStatusResponseHandler(std::unique_ptr<IStatusUpdateHandler> && handler);
 
+  Status RequestBrakeTest() override;
+
+  void ResetBrakeTestStatus() override;
+
+  BrakeTestStatus GetBrakeTestStatus() const override;
+
 private:
   bool stop_flag_;
   bool rsi_running_ = false;
