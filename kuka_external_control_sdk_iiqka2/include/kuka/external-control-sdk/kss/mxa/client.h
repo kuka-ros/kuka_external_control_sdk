@@ -52,11 +52,12 @@ public:
   // Starts RSI unless a brake test or its cleanup cancellation is pending.
   Status StartRSI(ControlMode control_mode, CycleTime cycle_time);
 
-  // Waits up to one second for cancellation; use the request API for polling.
+  // Waits up to one second; returns ERROR if the controller rejects cancellation.
   Status CancelRSI();
 
-  // Starts the cancel on the keep-alive thread and returns at once. Poll
-  // IsRsiCancelled before the next StartRSI
+  // Starts cancellation on the keep-alive thread and returns at once. Poll
+  // IsRsiCancelled; terminal errors are reported through EventHandler::OnError.
+  // Retry cancellation or call ResetRSI after handling an error.
   Status RequestRsiCancel();
 
   // True once the requested cancel is done and the client is reset
@@ -88,6 +89,13 @@ public:
   BrakeTestStatus GetBrakeTestStatus() const;
 
 private:
+  struct CancelOperation
+  {
+    bool finished = false;
+    bool succeeded = false;
+    int error_code = 0;
+  };
+
   // Start keep-alive thread
   void StartKeepAliveThread();
 
@@ -110,6 +118,8 @@ private:
 
   // One keep-alive cycle of a requested cancel
   void HandleRsiCancel();
+
+  Status RequestRsiCancelHelper(std::shared_ptr<CancelOperation> & operation);
 
   // Requires state_mutex_.
   void ResetRsiState();
@@ -174,7 +184,8 @@ private:
     IDLE,
     HOLDING,
     CANCELLING,
-    COMPLETE
+    COMPLETE,
+    FAILED
   };
   // These states and their counters are shared by API callers and the keep-alive thread.
   mutable std::mutex state_mutex_;
@@ -195,6 +206,7 @@ private:
   static constexpr int kRsiCancelHoldCycles = 12;
   int rsi_cancel_hold_cycles_ = 0;
   std::condition_variable cancel_finished_cv_;
+  std::shared_ptr<CancelOperation> cancel_operation_;
   // Upper bound on the destructor's cancel wait, so a down mxA link cannot
   // block destruction forever
   static constexpr std::chrono::milliseconds kCancelTimeout{1000};

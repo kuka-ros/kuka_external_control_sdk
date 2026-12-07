@@ -129,6 +129,10 @@ Status Client::StartRSI(ControlMode control_mode, CycleTime cycle_time)
   {
     return {ReturnCode::ERROR, "RSI program cancel still in progress"};
   }
+  if (cancel_state_ == CancelState::FAILED)
+  {
+    return {ReturnCode::ERROR, "Previous RSI program cancellation failed; retry or reset first"};
+  }
 
   control_mode_ = control_mode;
   cycle_time_ = cycle_time;
@@ -150,25 +154,56 @@ Status Client::StartRSI(ControlMode control_mode, CycleTime cycle_time)
 
 Status Client::CancelRSI()
 {
-  RequestRsiCancel();
+  std::shared_ptr<CancelOperation> operation;
+  {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    const auto request_status = RequestRsiCancelHelper(operation);
+    if (request_status.return_code != ReturnCode::OK)
+    {
+      return request_status;
+    }
+  }
 
   std::unique_lock<std::mutex> cancel_lock(state_mutex_);
   if (
     !cancel_finished_cv_.wait_for(
-      cancel_lock, kCancelTimeout, [this] { return cancel_state_ == CancelState::COMPLETE; }))
+      cancel_lock, kCancelTimeout, [&operation] { return operation->finished; }))
   {
     return {ReturnCode::TIMEOUT, "RSI program cancel timed out"};
+  }
+  if (!operation->succeeded)
+  {
+    const auto message =
+      "RSI program cancel failed with error ID: " + std::to_string(operation->error_code);
+    return {ReturnCode::ERROR, message.c_str()};
   }
   return {ReturnCode::OK, "RSI program cancelled"};
 }
 
 Status Client::RequestRsiCancel()
 {
-  std::lock_guard<std::mutex> cancel_lock(state_mutex_);
-  if (cancel_state_ == CancelState::HOLDING || cancel_state_ == CancelState::CANCELLING)
+  std::lock_guard<std::mutex> lock(state_mutex_);
+  std::shared_ptr<CancelOperation> operation;
+  return RequestRsiCancelHelper(operation);
+}
+
+Status Client::RequestRsiCancelHelper(std::shared_ptr<CancelOperation> & operation)
+{
+  if (IsPending(brake_test_status_.load().state))
   {
-    return {ReturnCode::OK, "RSI program cancel already requested"};
+    return {ReturnCode::ERROR, "Cannot cancel RSI while a brake test is pending or running"};
   }
+  if (
+    cancel_state_ == CancelState::HOLDING || cancel_state_ == CancelState::CANCELLING ||
+    cancel_state_ == CancelState::COMPLETE)
+  {
+    operation = cancel_operation_;
+    if (operation != nullptr)
+    {
+      return {ReturnCode::OK, "RSI program cancel already requested"};
+    }
+  }
+
   // No new start edge from now on, the keep-alive thread does the rest
   if (rsi_state_ != RsiState::IDLE)
   {
@@ -176,6 +211,8 @@ Status Client::RequestRsiCancel()
   }
   rsi_cancel_hold_cycles_ = kRsiCancelHoldCycles;
   cancel_state_ = CancelState::HOLDING;
+  operation = std::make_shared<CancelOperation>();
+  cancel_operation_ = operation;
   return {ReturnCode::OK, "RSI program cancel requested"};
 }
 
@@ -187,6 +224,8 @@ bool Client::IsRsiCancelled() const
 
 void Client::HandleRsiCancel()
 {
+  bool cancel_failed = false;
+  int cancel_error_code = 0;
   {
     std::lock_guard<std::mutex> lock(state_mutex_);
     if (cancel_state_ != CancelState::HOLDING && cancel_state_ != CancelState::CANCELLING)
@@ -204,22 +243,48 @@ void Client::HandleRsiCancel()
     cancel_state_ = CancelState::CANCELLING;
     mxa_wrapper_.moveDisable();
 
-    if (mxa_wrapper_.cancelProgram().block_state != BLOCKSTATE::DONE)
+    const auto result = mxa_wrapper_.cancelProgram();
+    if (result.block_state == BLOCKSTATE::ACTIVE)
     {
       return;
     }
-    // Reset before reporting, so a start may follow at once
-    mxa_wrapper_.stopAutoStart();
-    ResetRsiState();
-    cancel_state_ = CancelState::COMPLETE;
+    if (result.block_state == BLOCKSTATE::DONE)
+    {
+      // Reset before reporting, so a start may follow at once
+      mxa_wrapper_.stopAutoStart();
+      ResetRsiState();
+      cancel_state_ = CancelState::COMPLETE;
+    }
+    else
+    {
+      cancel_state_ = CancelState::FAILED;
+      cancel_failed = true;
+      cancel_error_code = result.error_code;
+    }
+    if (cancel_operation_ == nullptr)
+    {
+      cancel_operation_ = std::make_shared<CancelOperation>();
+    }
+    cancel_operation_->finished = true;
+    cancel_operation_->succeeded = !cancel_failed;
+    cancel_operation_->error_code = cancel_error_code;
   }
-  cancel_finished_cv_.notify_one();
+  cancel_finished_cv_.notify_all();
+  if (cancel_failed)
+  {
+    event_handler_->OnError(
+      "RSI program cancel failed with error ID: " + std::to_string(cancel_error_code));
+  }
 }
 
 void Client::ResetRSI()
 {
   std::lock_guard<std::mutex> lock(state_mutex_);
   ResetRsiState();
+  if (cancel_state_ == CancelState::COMPLETE || cancel_state_ == CancelState::FAILED)
+  {
+    cancel_state_ = CancelState::IDLE;
+  }
 }
 
 void Client::ResetRsiState()
@@ -505,6 +570,7 @@ void Client::HandleBrakeTest()
       std::lock_guard<std::mutex> cancel_lock(state_mutex_);
       rsi_cancel_hold_cycles_ = 0;
       cancel_state_ = CancelState::CANCELLING;
+      cancel_operation_ = std::make_shared<CancelOperation>();
     }
     mxa_wrapper_.drivesOff();
   }
@@ -567,6 +633,18 @@ void Client::HandleRsiStart()
       auto result = mxa_wrapper_.startMxAServer();
       if (result.block_state != BLOCKSTATE::DONE)
       {
+        if (result.block_state == BLOCKSTATE::ERROR)
+        {
+          auto previous_status = brake_test_status_.load();
+          while (IsPending(previous_status.state))
+          {
+            const BrakeTestStatus failed_status{BrakeTestState::ERROR, result.error_code};
+            if (brake_test_status_.compare_exchange_weak(previous_status, failed_status))
+            {
+              break;
+            }
+          }
+        }
         // A stalled stop-message confirm may need one program reset to clear a latched stop.
         if (!mxa_wrapper_.autoStartConfirmingStopMessage())
         {
@@ -613,7 +691,10 @@ void Client::HandleRsiStart()
 
 bool Client::ResetProgramBeforeStart()
 {
-  if (dispatcher_state_ == DispatcherState::STARTING && reset_before_start_)
+  if (
+    (dispatcher_state_ == DispatcherState::STARTING ||
+     dispatcher_state_ == DispatcherState::WAITING_FOR_DISPATCHER) &&
+    reset_before_start_)
   {
     dispatcher_state_ = DispatcherState::REQUESTED;
   }

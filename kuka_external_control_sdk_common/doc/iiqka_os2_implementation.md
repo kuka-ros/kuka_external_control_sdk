@@ -69,10 +69,12 @@ The keep-alive loop delegates telegram reception, mxA initialization and error
 reporting, brake-test progression, and status dispatch to dedicated helpers.
 Status dispatch remains before output-buffer generation.
 
-`CancelRsiProgram()` waits up to one second and returns `TIMEOUT` if cancellation
-is not confirmed. Cancellation remains pending and a new start is rejected until
-it completes. For non-blocking use, call `RequestRsiProgramCancel()` and poll
-`IsRsiProgramCancelled()`. An mxA status handler can also override
+`CancelRsiProgram()` waits up to one second, returning `TIMEOUT` if cancellation
+has not finished or `ERROR` if the controller rejects it. A new start is rejected
+while cancellation is in progress. For non-blocking use, call
+`RequestRsiProgramCancel()` and poll `IsRsiProgramCancelled()`; a terminal cancel
+error is reported through the event handler and leaves the query false. Retry the
+cancel or call `ResetRSI()` after handling the controller error. An mxA status handler can also override
 `OnTelegramReceived()` to observe every received telegram; this callback runs on
 the keep-alive thread and must not block or throw.
 
