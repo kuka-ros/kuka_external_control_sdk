@@ -53,6 +53,12 @@ isolated from this shared state. After a new or interrupted link, starting the
 dispatcher may cancel the robot program to clear a stop; it does not resume
 interrupted motion.
 
+If the old dispatcher remains active after the program reset and its bounded
+wait, RSI startup reports an error through the event handler and requires
+recovery. After handling the controller condition, retry cancellation through
+the robot interface before requesting another start. For a brake test, this
+timeout is reported as `ERROR` with SDK error code `-1` and runs brake-test cleanup.
+
 If `KRC_AUTOSTART` remains in its stop-message confirmation state for 125 keep-alive
 cycles, the client requests one program reset before retrying dispatcher startup.
 This fallback handles latched stops such as `$CORRECTION`, which confirmation alone

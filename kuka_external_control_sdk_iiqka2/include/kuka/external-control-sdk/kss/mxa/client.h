@@ -64,7 +64,7 @@ public:
   // True once the requested cancel is done and the client is reset
   bool IsRsiCancelled() const;
 
-  // Clear the local RSI state or acknowledge a cancel failure. Does not interrupt a brake test
+  // Clear the local RSI state or acknowledge a recovery error. Does not interrupt a brake test
   // or a cancellation that is still in progress.
   void ResetRSI();
 
@@ -139,7 +139,7 @@ private:
     std::shared_ptr<CancelOperation> operation;
     int hold_cycles;
   };
-  // A distinct variant alternative for failed cancellation; recovery needs no state data.
+  // A distinct variant alternative for operations that failed and require explicit recovery.
   struct RecoveryRequired
   {
   };
@@ -161,7 +161,8 @@ private:
 
   // These state transitions require state_mutex_.
   BLOCKRESULT AdvanceDispatcherStartup(DispatcherStartup & startup);
-  bool ResetProgramBeforeStart(DispatcherStartup & startup);
+  BLOCKRESULT ResetProgramBeforeStart(DispatcherStartup & startup);
+  void AbandonDispatcherStartup();
   bool AdvanceRsiProgram(RsiProgram & program);
   void AdvanceBrakeTest(BrakeTesting & test);
   std::optional<BLOCKRESULT> AdvanceCancellation(Cancelling & cancelling);
@@ -217,6 +218,7 @@ private:
   // Above the longest cancel seen on hardware
   static constexpr int kPreStartCancelTimeoutCycles = 125;
   static constexpr int kDispatcherFreeTimeoutCycles = 125;
+  static constexpr int kDispatcherStillActiveError = -1;
   // Above a healthy confirm; a needless reset still fits the driver's first-read bound
   static constexpr int kStopMessageConfirmCycles = 125;
   std::atomic<bool> connected_notification_sent_{false};

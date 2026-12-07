@@ -135,7 +135,7 @@ Status Client::StartRSI(ControlMode control_mode, CycleTime cycle_time)
   }
   if (std::holds_alternative<RecoveryRequired>(operation_))
   {
-    return {ReturnCode::ERROR, "Previous RSI program cancellation failed; retry or reset first"};
+    return {ReturnCode::ERROR, "MXA recovery required; retry cancellation or reset first"};
   }
 
   control_mode_ = control_mode;
@@ -211,8 +211,22 @@ Status Client::RequestRsiCancelHelper(std::shared_ptr<CancelOperation> & operati
 void Client::BeginRsiCancel(int hold_cycles)
 {
   auto cancel = std::make_shared<CancelOperation>();
-  abandon_dispatcher_start_ |= std::holds_alternative<DispatcherStartup>(operation_);
+  AbandonDispatcherStartup();
   operation_.emplace<Cancelling>(Cancelling{std::move(cancel), hold_cycles});
+}
+
+void Client::AbandonDispatcherStartup()
+{
+  if (const auto * startup = std::get_if<DispatcherStartup>(&operation_))
+  {
+    using Phase = DispatcherStartup::Phase;
+    if (
+      startup->phase == Phase::RESETTING_PROGRAM || startup->phase == Phase::WAITING_FOR_DISPATCHER)
+    {
+      reset_before_start_ = true;
+    }
+    abandon_dispatcher_start_ = true;
+  }
 }
 
 bool Client::IsRsiCancelled() const
@@ -260,7 +274,7 @@ void Client::ResetRSI()
   {
     return;
   }
-  abandon_dispatcher_start_ |= std::holds_alternative<DispatcherStartup>(operation_);
+  AbandonDispatcherStartup();
   operation_ = Idle{};
 }
 
@@ -284,7 +298,7 @@ Status Client::RequestBrakeTest()
   }
   if (std::holds_alternative<RecoveryRequired>(operation_))
   {
-    return {ReturnCode::ERROR, "Previous RSI program cancellation failed; retry or reset first"};
+    return {ReturnCode::ERROR, "MXA recovery required; retry cancellation or reset first"};
   }
   if (BrakeTestActive())
   {
@@ -578,12 +592,14 @@ void Client::DispatchStatusUpdate(StatusUpdate & previous_status, bool & status_
 void Client::AdvanceOperation()
 {
   bool sampling_started = false;
+  bool dispatcher_timed_out = false;
   std::optional<BLOCKRESULT> cancel_result;
   {
     std::lock_guard<std::mutex> lock(state_mutex_);
     if (abandon_dispatcher_start_)
     {
       mxa_wrapper_.stopAutoStart();
+      mxa_wrapper_.stopCancel();
       abandon_dispatcher_start_ = false;
     }
 
@@ -596,25 +612,38 @@ void Client::AdvanceOperation()
         FinishBrakeTest({BrakeTestState::ERROR, result.error_code});
         return;
       }
-      const bool first_brake_cycle = brake_test && !startup->advanced;
-      startup->advanced = true;
-      if (result.block_state != BLOCKSTATE::DONE)
+      if (
+        result.block_state == BLOCKSTATE::ERROR && result.error_code == kDispatcherStillActiveError)
       {
-        return;
-      }
-      // New rising edge for the start command, the flag may be left set by a cancel
-      mxa_wrapper_.resetRSI();
-      if (brake_test)
-      {
-        operation_ = BrakeTesting{};
-        if (first_brake_cycle)
-        {
-          return;
-        }
+        operation_ = RecoveryRequired{};
+        dispatcher_timed_out = true;
       }
       else
       {
-        operation_ = RsiProgram::STARTING;
+        const bool first_brake_cycle = brake_test && !startup->advanced;
+        startup->advanced = true;
+        if (result.block_state != BLOCKSTATE::DONE)
+        {
+          return;
+        }
+        // New rising edge for the start command, the flag may be left set by a cancel
+        mxa_wrapper_.resetRSI();
+        if (brake_test)
+        {
+          operation_ = BrakeTesting{};
+          if (first_brake_cycle)
+          {
+            return;
+          }
+        }
+        else
+        {
+          operation_ = RsiProgram::STARTING;
+        }
+      }
+      if (dispatcher_timed_out)
+      {
+        event_handler_->OnError("MXA startup timed out waiting for the old dispatcher to stop");
       }
     }
 
@@ -674,9 +703,10 @@ bool Client::AdvanceRsiProgram(RsiProgram & program)
 
 BLOCKRESULT Client::AdvanceDispatcherStartup(DispatcherStartup & startup)
 {
-  if (!ResetProgramBeforeStart(startup))
+  const auto reset = ResetProgramBeforeStart(startup);
+  if (reset.block_state != BLOCKSTATE::DONE)
   {
-    return {};
+    return reset;
   }
   const auto result = mxa_wrapper_.startMxAServer();
   if (result.block_state != BLOCKSTATE::DONE)
@@ -698,7 +728,7 @@ BLOCKRESULT Client::AdvanceDispatcherStartup(DispatcherStartup & startup)
   return result;
 }
 
-bool Client::ResetProgramBeforeStart(DispatcherStartup & startup)
+BLOCKRESULT Client::ResetProgramBeforeStart(DispatcherStartup & startup)
 {
   using Phase = DispatcherStartup::Phase;
   if (
@@ -712,11 +742,11 @@ bool Client::ResetProgramBeforeStart(DispatcherStartup & startup)
     if (!reset_before_start_)
     {
       startup.phase = Phase::STARTING;
-      return true;
+      return BLOCKRESULT(BLOCKSTATE::DONE);
     }
     if (!mxa_wrapper_.isInitialized())
     {
-      return false;
+      return {};
     }
     reset_before_start_ = false;
     mxa_wrapper_.stopAutoStart();
@@ -733,7 +763,7 @@ bool Client::ResetProgramBeforeStart(DispatcherStartup & startup)
     // An error ends the cancel too: the start below still gets its chance
     if (cancel_active && startup.pre_start_cycles < kPreStartCancelTimeoutCycles)
     {
-      return false;
+      return {};
     }
     if (cancel_active)
     {
@@ -741,7 +771,7 @@ bool Client::ResetProgramBeforeStart(DispatcherStartup & startup)
     }
     startup.pre_start_cycles = 0;
     startup.phase = Phase::WAITING_FOR_DISPATCHER;
-    return false;
+    return {};
   }
 
   if (startup.phase == Phase::WAITING_FOR_DISPATCHER)
@@ -751,11 +781,16 @@ bool Client::ResetProgramBeforeStart(DispatcherStartup & startup)
     startup.pre_start_cycles += server_active ? 1 : 0;
     if (server_active && startup.pre_start_cycles < kDispatcherFreeTimeoutCycles)
     {
-      return false;
+      return {};
+    }
+    if (server_active)
+    {
+      reset_before_start_ = true;
+      return BLOCKRESULT(kDispatcherStillActiveError);
     }
     startup.stop_message_cycles = 0;
     startup.phase = Phase::STARTING;
   }
-  return true;
+  return BLOCKRESULT(BLOCKSTATE::DONE);
 }
 }  // namespace kuka::external::control::kss::mxa

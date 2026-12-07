@@ -33,6 +33,7 @@ using kuka::external::control::ControlMode;
 using kuka::external::control::EventHandler;
 using kuka::external::control::kss::BrakeTestState;
 using kuka::external::control::kss::CycleTime;
+using kuka::external::control::kss::mxa::BLOCKSTATE;
 using kuka::external::control::kss::mxa::Client;
 using kuka::external::control::kss::mxa::mxAWrapper;
 
@@ -135,6 +136,20 @@ protected:
     {
       Cycle();
     }
+  }
+
+  bool AdvanceToDispatcherWait()
+  {
+    for (int i = 0; i < Client::kPreStartCancelTimeoutCycles; ++i)
+    {
+      Cycle();
+      const auto * startup = std::get_if<Client::DispatcherStartup>(&client_.operation_);
+      if (startup && startup->phase == Client::DispatcherStartup::Phase::WAITING_FOR_DISPATCHER)
+      {
+        return true;
+      }
+    }
+    return false;
   }
 
   void ReportOrderState(int order_id, int state)
@@ -685,13 +700,84 @@ TEST_F(MxaRsiStart, LinkLossDuringDispatcherWaitResetsBeforeStarting)
   startup.pre_start_cycles = 3;
   client_.reset_before_start_ = true;
 
-  EXPECT_FALSE(client_.ResetProgramBeforeStart(startup));
+  EXPECT_EQ(client_.ResetProgramBeforeStart(startup).block_state, BLOCKSTATE::ACTIVE);
   EXPECT_EQ(startup.phase, Client::DispatcherStartup::Phase::RESETTING_PROGRAM);
   EXPECT_FALSE(client_.reset_before_start_);
 
   Cycle();
   EXPECT_EQ(cancels_.size(), 1u);
   EXPECT_TRUE(issued_.empty());
+}
+
+TEST_F(MxaRsiStart, ResetDuringPreStartCancelKeepsResetArmed)
+{
+  auto & wrapper = client_.mxa_wrapper_;
+  wrapper.mxa_init_._DONE = true;
+  client_.reset_before_start_ = true;
+  StartRsi();
+  Cycle();
+  ASSERT_TRUE(wrapper.mxa_tech_function_s_.EXECUTECMD);
+
+  client_.ResetRSI();
+  Cycle();
+  EXPECT_FALSE(wrapper.mxa_tech_function_s_.EXECUTECMD);
+  EXPECT_TRUE(client_.reset_before_start_);
+
+  StartRsi();
+  Cycle();
+  EXPECT_TRUE(wrapper.mxa_tech_function_s_.EXECUTECMD);
+  EXPECT_TRUE(issued_.empty());
+}
+
+TEST_F(MxaRsiStart, ResetDuringDispatcherWaitKeepsResetArmed)
+{
+  client_.mxa_wrapper_.mxa_init_._DONE = true;
+  client_.reset_before_start_ = true;
+  StartRsi();
+  ASSERT_TRUE(AdvanceToDispatcherWait());
+
+  client_.ResetRSI();
+  StartRsi();
+  Cycle();
+
+  EXPECT_TRUE(client_.mxa_wrapper_.mxa_tech_function_s_.EXECUTECMD);
+  EXPECT_TRUE(issued_.empty());
+}
+
+TEST_F(MxaRsiStart, DispatcherWaitTimeoutRequiresRecovery)
+{
+  using kuka::external::control::ReturnCode;
+  client_.mxa_wrapper_.mxa_init_._DONE = true;
+  client_.reset_before_start_ = true;
+  StartRsi();
+  ASSERT_TRUE(AdvanceToDispatcherWait());
+  Cycles(Client::kDispatcherFreeTimeoutCycles - 1);
+  EXPECT_TRUE(handler_->errors.empty());
+
+  Cycle();
+
+  ASSERT_EQ(handler_->errors.size(), 1u);
+  EXPECT_NE(handler_->errors.front().find("timed out"), std::string::npos);
+  EXPECT_EQ(
+    client_.StartRSI(ControlMode::JOINT_POSITION_CONTROL, CycleTime::RSI_4MS).return_code,
+    ReturnCode::ERROR);
+  Cycles(5);
+  EXPECT_TRUE(issued_.empty());
+  EXPECT_EQ(handler_->sampling_count, 0);
+}
+
+TEST_F(MxaRsiStart, BrakeTestDispatcherWaitTimeoutStartsCleanup)
+{
+  client_.mxa_wrapper_.mxa_init_._DONE = true;
+  client_.reset_before_start_ = true;
+  ASSERT_EQ(client_.RequestBrakeTest().return_code, kuka::external::control::ReturnCode::OK);
+  ASSERT_TRUE(AdvanceToDispatcherWait());
+  Cycles(Client::kDispatcherFreeTimeoutCycles);
+
+  EXPECT_EQ(client_.GetBrakeTestStatus().state, BrakeTestState::ERROR);
+  EXPECT_EQ(client_.GetBrakeTestStatus().error_code, Client::kDispatcherStillActiveError);
+  EXPECT_TRUE(CancelPending());
+  EXPECT_FALSE(KRC_AXISGROUPREFARR[kAxisGroup].AUTEXTCONTROL.MOVE_ENABLE);
 }
 
 }  // namespace
