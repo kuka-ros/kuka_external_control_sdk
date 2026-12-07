@@ -15,7 +15,11 @@
 #include "kuka/external-control-sdk/kss/mxa/client.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
+#include <exception>
+#include <new>
+#include <system_error>
 #include <type_traits>
 
 AXIS_GROUP_REF KRC_AXISGROUPREFARR[6];
@@ -43,8 +47,13 @@ Client::Client(const std::string & controller_ip, int client_port)
 
 Client::~Client()
 {
+  if (!keep_alive_thread_.joinable())
+  {
+    return;
+  }
+
   // Request the cancel and wait, bounded, since the link may never come up
-  if (keep_alive_thread_.joinable())
+  try
   {
     std::unique_lock<std::mutex> lock(state_mutex_);
     if (
@@ -56,13 +65,28 @@ Client::~Client()
       cancel_finished_cv_.wait_for(lock, kCancelTimeout, [&cancel] { return cancel->finished; });
     }
   }
+  catch (const std::bad_alloc &)
+  {
+    std::fputs("MXA client shutdown: could not allocate a cancellation request\n", stderr);
+  }
+  catch (const std::system_error & error)
+  {
+    std::fprintf(
+      stderr, "MXA client shutdown: cancellation synchronization failed: %s\n", error.what());
+  }
 
   // Joined regardless of the cancel outcome; the receive timeout bounds the join
   stop_requested_ = true;
-
-  if (keep_alive_thread_.joinable())
+  try
   {
     keep_alive_thread_.join();
+  }
+  catch (const std::system_error & error)
+  {
+    std::fprintf(
+      stderr, "MXA client shutdown: failed to join the keep-alive thread: %s\n", error.what());
+    // The worker uses this client; destroying it without joining is unsafe.
+    std::terminate();
   }
 }
 
