@@ -295,6 +295,11 @@ public:
       resetRSI();
       return BLOCKRESULT(error_id);
     }
+    else if (mxa_tech_function_m_.ABORTED)
+    {
+      resetRSI();
+      return BLOCKRESULT(BLOCKSTATE(BLOCKSTATE::ABORTED));
+    }
     else if (mxa_tech_function_m_.DONE)
     {
       resetRSI();

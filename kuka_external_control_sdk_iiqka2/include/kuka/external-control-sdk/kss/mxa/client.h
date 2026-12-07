@@ -150,6 +150,8 @@ private:
   {
     bool sampling_started = false;
     bool dispatcher_timed_out = false;
+    bool rsi_stopped = false;
+    std::optional<int> rsi_error;
     std::optional<BLOCKRESULT> cancel_result;
   };
 
@@ -171,7 +173,7 @@ private:
   BLOCKRESULT AdvanceDispatcherStartup(DispatcherStartup & startup);
   BLOCKRESULT ResetProgramBeforeStart(DispatcherStartup & startup);
   void AbandonDispatcherStartup();
-  bool AdvanceRsiProgram(RsiProgram & program);
+  OperationUpdate AdvanceRsiProgram(RsiProgram & program);
   void AdvanceBrakeTest(BrakeTesting & test);
   std::optional<BLOCKRESULT> AdvanceCancellation(Cancelling & cancelling);
   void FinishBrakeTest(BrakeTestStatus status);

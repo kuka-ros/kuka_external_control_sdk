@@ -80,6 +80,7 @@ struct StatusUpdate
 class IStatusUpdateHandler
 {
 public:
+  virtual ~IStatusUpdateHandler() = default;
   virtual void OnStatusUpdateReceived(const StatusUpdate & response) = 0;
 
   // The mxA client calls this on its keep-alive thread for every received

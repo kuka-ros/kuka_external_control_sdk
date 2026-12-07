@@ -28,6 +28,7 @@
 #define private public
 #include "kuka/external-control-sdk/kss/mxa/client.h"
 #undef private
+#include "kuka/external-control-sdk/kss/rsi/endpoint.h"
 
 using kuka::external::control::ControlMode;
 using kuka::external::control::EventHandler;
@@ -61,9 +62,11 @@ class RecordingEventHandler : public EventHandler
 {
 public:
   void OnSampling() override { sampling_count++; }
+  void OnStopped(const std::string &) override { stopped_count++; }
   void OnError(const std::string & reason) override { errors.push_back(reason); }
 
   int sampling_count = 0;
+  int stopped_count = 0;
   std::vector<std::string> errors;
 };
 
@@ -207,6 +210,30 @@ TEST_F(MxaRsiStart, AbortedStartIsNotRetried)
   Cycles(2000);
 
   EXPECT_EQ(issued_.size(), 1u);
+  EXPECT_EQ(handler_->stopped_count, 1);
+}
+
+TEST(MxaRsiSession, DiscardsBothThePendingRequestAndQueuedDatagrams)
+{
+  using os::core::udp::communication::SocketAddress;
+  const auto port = GetEphemeralUdpPort();
+  const SocketAddress address("127.0.0.1", port);
+  kuka::external::control::kss::rsi::Endpoint endpoint;
+  ASSERT_TRUE(endpoint.Setup("127.0.0.1", port));
+  os::core::udp::communication::Socket sender;
+  ASSERT_GE(sender.Map(0), 0);
+
+  uint8_t packet = '1';
+  ASSERT_EQ(sender.SendTo(address, &packet, sizeof(packet)), 1);
+  ASSERT_EQ(sender.SendTo(address, &packet, sizeof(packet)), 1);
+  ASSERT_TRUE(endpoint.ReceiveOrTimeout(std::chrono::milliseconds(100)));
+  ASSERT_TRUE(endpoint.DiscardRequestsUntil(
+    std::chrono::steady_clock::now() + std::chrono::milliseconds(100)));
+
+  packet = '2';
+  ASSERT_EQ(sender.SendTo(address, &packet, sizeof(packet)), 1);
+  ASSERT_TRUE(endpoint.ReceiveOrTimeout(std::chrono::milliseconds(100)));
+  EXPECT_EQ(endpoint.GetReceivedMessage(), "2");
 }
 
 TEST_F(MxaRsiStart, CancelStopsAPendingStart)

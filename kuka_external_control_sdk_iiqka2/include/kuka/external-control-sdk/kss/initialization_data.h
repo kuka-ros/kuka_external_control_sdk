@@ -42,7 +42,9 @@ struct InitializationData
 class IEventHandlerExtension
 {
 public:
+  virtual ~IEventHandlerExtension() = default;
   virtual void OnConnected(const InitializationData & init_data) = 0;
+  virtual void OnDisconnected() {}
 };
 
 }  // namespace kuka::external::control::kss

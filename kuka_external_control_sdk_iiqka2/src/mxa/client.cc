@@ -477,6 +477,10 @@ bool Client::ReceiveTelegram(int tick, bool connected)
   {
     // Ignore timeouts during the first ticks, when they are expected.
     reset_before_start_ = true;
+    if (event_handler_extension_)
+    {
+      event_handler_extension_->OnDisconnected();
+    }
     event_handler_->OnError("Keep-alive thread: UDP subscriber receive timed out");
     return false;
   }
@@ -636,7 +640,7 @@ void Client::AdvanceOperation()
         }
         else if constexpr (std::is_same_v<State, RsiProgram>)
         {
-          result.sampling_started = AdvanceRsiProgram(state);
+          return AdvanceRsiProgram(state);
         }
         else if constexpr (std::is_same_v<State, BrakeTesting>)
         {
@@ -667,6 +671,14 @@ void Client::AdvanceOperation()
   if (update.sampling_started)
   {
     event_handler_->OnSampling();
+  }
+  if (update.rsi_error)
+  {
+    event_handler_->OnError("RSI program failed with error ID " + std::to_string(*update.rsi_error));
+  }
+  else if (update.rsi_stopped)
+  {
+    event_handler_->OnStopped("RSI program stopped");
   }
 }
 
@@ -699,8 +711,7 @@ Client::OperationUpdate Client::AdvanceStartupOperation(DispatcherStartup & star
   if (!brake_test)
   {
     auto & program = operation_.emplace<RsiProgram>(RsiProgram::STARTING);
-    update.sampling_started = AdvanceRsiProgram(program);
-    return update;
+    return AdvanceRsiProgram(program);
   }
 
   auto & test = operation_.emplace<BrakeTesting>();
@@ -711,24 +722,32 @@ Client::OperationUpdate Client::AdvanceStartupOperation(DispatcherStartup & star
   return update;
 }
 
-bool Client::AdvanceRsiProgram(RsiProgram & program)
+Client::OperationUpdate Client::AdvanceRsiProgram(RsiProgram & program)
 {
+  OperationUpdate update;
   if (!mxa_wrapper_.isServerActive() || program == RsiProgram::COMPLETE)
   {
-    return false;
+    return update;
   }
   const auto result =
     mxa_wrapper_.processRSI(static_cast<int>(control_mode_), static_cast<int>(cycle_time_));
   if (result.block_state == BLOCKSTATE::ACTIVE && program == RsiProgram::STARTING)
   {
     program = RsiProgram::SAMPLING;
-    return true;
+    update.sampling_started = true;
   }
-  if (result.block_state == BLOCKSTATE::DONE)
+  else if (
+    result.block_state == BLOCKSTATE::DONE || result.block_state == BLOCKSTATE::ABORTED ||
+    result.block_state == BLOCKSTATE::ERROR)
   {
     program = RsiProgram::COMPLETE;
+    update.rsi_stopped = result.block_state == BLOCKSTATE::ABORTED;
+    if (result.block_state == BLOCKSTATE::ERROR)
+    {
+      update.rsi_error = result.error_code;
+    }
   }
-  return false;
+  return update;
 }
 
 BLOCKRESULT Client::AdvanceDispatcherStartup(DispatcherStartup & startup)

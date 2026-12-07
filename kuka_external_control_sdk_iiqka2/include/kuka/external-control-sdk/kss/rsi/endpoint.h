@@ -48,6 +48,7 @@ public:
   bool IsRequestActive();
 
   void Reset();
+  bool DiscardRequestsUntil(std::chrono::steady_clock::time_point deadline);
 
 private:
   void EmptyBuffer();

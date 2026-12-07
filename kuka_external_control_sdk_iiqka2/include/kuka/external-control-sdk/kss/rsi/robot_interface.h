@@ -55,6 +55,7 @@ public:
 
   BaseControlSignal & GetControlSignal() override;
   Status ResetControlSignal() override;
+  Status PrepareRsiSession(std::chrono::steady_clock::time_point deadline);
   BaseMotionState & GetLastMotionState() override;
 
   // TODO(Svastits) add to documentation that other commands could come in between the Stop and

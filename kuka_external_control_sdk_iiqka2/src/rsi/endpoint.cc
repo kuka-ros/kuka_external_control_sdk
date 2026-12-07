@@ -70,6 +70,23 @@ void Endpoint::EmptyBuffer()
 
 bool Endpoint::IsRequestActive() { return replier_socket_->IsRequestActive(); }
 
+bool Endpoint::DiscardRequestsUntil(std::chrono::steady_clock::time_point deadline)
+{
+  using ErrorCode = os::core::udp::communication::Replier::ErrorCode;
+  replier_socket_->Reset();
+  while (std::chrono::steady_clock::now() < deadline)
+  {
+    // The replier treats a zero timeout as a blocking receive.
+    const auto result = replier_socket_->ReceiveRequestOrTimeout(std::chrono::microseconds(1));
+    if (result != ErrorCode::kSuccess)
+    {
+      return result == ErrorCode::kTimeout;
+    }
+    replier_socket_->Reset();
+  }
+  return false;
+}
+
 void Endpoint::Reset()
 {
   EmptyBuffer();
