@@ -150,9 +150,6 @@ private:
 
   mxAWrapper mxa_wrapper_;
 
-  static std::atomic<bool> instance_active_;
-  bool owns_instance_ = false;
-
   // A $CORRECTION stop is cleared only by a program reset, so the dispatcher
   // start cancels the program first after a new or a lost link
   std::atomic<bool> reset_before_start_{false};

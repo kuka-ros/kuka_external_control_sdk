@@ -659,13 +659,3 @@ TEST(MxaTelegram, BitsNoBlockWritesAreSentAsZero)
   client->~Client();
 }
 
-TEST(MxaClientInstance, OnlyOneClientIsSetUpAtATime)
-{
-  auto first = std::make_unique<Client>("127.0.0.1", GetEphemeralUdpPort());
-  ASSERT_EQ(first->Setup().return_code, ReturnCode::OK);
-  Client second("127.0.0.1", GetEphemeralUdpPort());
-  EXPECT_EQ(second.Setup().return_code, ReturnCode::ERROR);
-
-  first.reset();
-  EXPECT_EQ(second.Setup().return_code, ReturnCode::OK);
-}

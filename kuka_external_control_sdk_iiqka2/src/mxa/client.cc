@@ -24,8 +24,6 @@ using kuka::external::control::ControlMode;
 namespace kuka::external::control::kss::mxa
 {
 
-std::atomic<bool> Client::instance_active_{false};
-
 Client::Client(const std::string & controller_ip, int client_port)
 {
   // The write block sets single bits only, and the KRC reads the bits it leaves alone
@@ -65,10 +63,6 @@ Client::~Client()
   {
     keep_alive_thread_.join();
   }
-  if (owns_instance_)
-  {
-    instance_active_ = false;
-  }
 }
 
 Status Client::Setup()
@@ -78,15 +72,6 @@ Status Client::Setup()
     return {ReturnCode::ERROR, "MXA client already set up"};
   }
   brake_test_status_.store({});
-  if (!owns_instance_)
-  {
-    bool expected = false;
-    if (!instance_active_.compare_exchange_strong(expected, true))
-    {
-      return {ReturnCode::ERROR, "Another MXA client is set up in this process"};
-    }
-    owns_instance_ = true;
-  }
 
   auto pub_setup_ret = udp_publisher_->Setup();
   if (pub_setup_ret != os::core::udp::communication::Publisher::ErrorCode::kSuccess)
