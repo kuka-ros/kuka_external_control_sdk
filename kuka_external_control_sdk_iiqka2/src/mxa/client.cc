@@ -202,31 +202,33 @@ bool Client::IsRsiCancelled() const
 
 void Client::HandleRsiCancel()
 {
-  std::unique_lock<std::mutex> lock(state_mutex_);
-  if (cancel_state_ != CancelState::HOLDING && cancel_state_ != CancelState::CANCELLING)
   {
-    return;
-  }
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    if (cancel_state_ != CancelState::HOLDING && cancel_state_ != CancelState::CANCELLING)
+    {
+      return;
+    }
 
-  // Cancel only works once the program is stopped, by MOVE_ENABLE = false
-  // after the RSI program has ended
-  if (cancel_state_ == CancelState::HOLDING && rsi_cancel_hold_cycles_ > 0)
-  {
-    rsi_cancel_hold_cycles_--;
-    return;
-  }
-  cancel_state_ = CancelState::CANCELLING;
-  mxa_wrapper_.moveDisable();
+    // Cancel only works once the program is stopped, by MOVE_ENABLE = false
+    // after the RSI program has ended
+    if (cancel_state_ == CancelState::HOLDING && rsi_cancel_hold_cycles_ > 0)
+    {
+      rsi_cancel_hold_cycles_--;
+      return;
+    }
+    cancel_state_ = CancelState::CANCELLING;
+    mxa_wrapper_.moveDisable();
 
-  if (mxa_wrapper_.cancelProgram().block_state == BLOCKSTATE::DONE)
-  {
+    if (mxa_wrapper_.cancelProgram().block_state != BLOCKSTATE::DONE)
+    {
+      return;
+    }
     // Reset before reporting, so a start may follow at once
     mxa_wrapper_.stopAutoStart();
     ResetRsiState();
     cancel_state_ = CancelState::COMPLETE;
-    lock.unlock();
-    cancel_finished_cv_.notify_one();
   }
+  cancel_finished_cv_.notify_one();
 }
 
 void Client::ResetRSI()
@@ -560,61 +562,66 @@ void Client::DispatchStatusUpdate(StatusUpdate & previous_status, bool & status_
 
 void Client::HandleRsiStart()
 {
-  std::unique_lock<std::mutex> lock(state_mutex_);
-  // The cancel owns MOVE_ENABLE and the dispatcher until it is done
-  if (cancel_state_ == CancelState::HOLDING || cancel_state_ == CancelState::CANCELLING)
+  bool sampling_started = false;
   {
-    return;
-  }
-
-  // AutoStart - sets existing signals of AutomaticExternal in the correct
-  // sequence - used to activate AutExt block easier...
-  if (dispatcher_state_ != DispatcherState::IDLE)
-  {
-    if (!ResetProgramBeforeStart())
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    // The cancel owns MOVE_ENABLE and the dispatcher until it is done
+    if (cancel_state_ == CancelState::HOLDING || cancel_state_ == CancelState::CANCELLING)
     {
       return;
     }
-    auto result = mxa_wrapper_.startMxAServer();
-    if (result.block_state != BLOCKSTATE::DONE)
+
+    // AutoStart - sets existing signals of AutomaticExternal in the correct
+    // sequence - used to activate AutExt block easier...
+    if (dispatcher_state_ != DispatcherState::IDLE)
     {
-      if (!mxa_wrapper_.autoStartConfirmingStopMessage())
+      if (!ResetProgramBeforeStart())
       {
-        stop_message_cycles_ = 0;
+        return;
       }
-      else if (++stop_message_cycles_ >= kStopMessageConfirmCycles && !stop_message_reset_used_)
+      auto result = mxa_wrapper_.startMxAServer();
+      if (result.block_state != BLOCKSTATE::DONE)
       {
-        stop_message_reset_used_ = true;
-        reset_before_start_ = true;
-        dispatcher_state_ = DispatcherState::REQUESTED;
+        if (!mxa_wrapper_.autoStartConfirmingStopMessage())
+        {
+          stop_message_cycles_ = 0;
+        }
+        else if (++stop_message_cycles_ >= kStopMessageConfirmCycles && !stop_message_reset_used_)
+        {
+          stop_message_reset_used_ = true;
+          reset_before_start_ = true;
+          dispatcher_state_ = DispatcherState::REQUESTED;
+        }
+        return;
       }
+      dispatcher_state_ = DispatcherState::IDLE;
+      // New rising edge for the start command, the flag may be left set by a cancel
+      mxa_wrapper_.resetRSI();
+    }
+
+    // Call program starting RSI, once the dispatcher is up
+    if (
+      !mxa_wrapper_.isServerActive() ||
+      (rsi_state_ != RsiState::STARTING && rsi_state_ != RsiState::SAMPLING))
+    {
       return;
     }
-    dispatcher_state_ = DispatcherState::IDLE;
-    // New rising edge for the start command, the flag may be left set by a cancel
-    mxa_wrapper_.resetRSI();
-  }
 
-  // Call program starting RSI, once the dispatcher is up
-  if (
-    !mxa_wrapper_.isServerActive() ||
-    (rsi_state_ != RsiState::STARTING && rsi_state_ != RsiState::SAMPLING))
-  {
-    return;
+    auto process_rsi_res =
+      mxa_wrapper_.processRSI(static_cast<int>(control_mode_), static_cast<int>(cycle_time_));
+    if (process_rsi_res.block_state == BLOCKSTATE::ACTIVE && rsi_state_ == RsiState::STARTING)
+    {
+      rsi_state_ = RsiState::SAMPLING;
+      sampling_started = true;
+    }
+    else if (process_rsi_res.block_state == BLOCKSTATE::DONE)
+    {
+      rsi_state_ = RsiState::COMPLETE;
+    }
   }
-
-  auto process_rsi_res =
-    mxa_wrapper_.processRSI(static_cast<int>(control_mode_), static_cast<int>(cycle_time_));
-  if (process_rsi_res.block_state == BLOCKSTATE::ACTIVE && rsi_state_ == RsiState::STARTING)
+  if (sampling_started)
   {
-    rsi_state_ = RsiState::SAMPLING;
-    lock.unlock();
     event_handler_->OnSampling();
-    return;
-  }
-  if (process_rsi_res.block_state == BLOCKSTATE::DONE)
-  {
-    rsi_state_ = RsiState::COMPLETE;
   }
 }
 
