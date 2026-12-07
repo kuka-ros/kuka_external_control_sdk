@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <type_traits>
 
 AXIS_GROUP_REF KRC_AXISGROUPREFARR[6];
 
@@ -209,8 +210,9 @@ Status Client::RequestRsiCancelHelper(std::shared_ptr<CancelOperation> & operati
 
 void Client::BeginRsiCancel(int hold_cycles)
 {
+  auto cancel = std::make_shared<CancelOperation>();
   abandon_dispatcher_start_ |= std::holds_alternative<DispatcherStartup>(operation_);
-  operation_ = Cancelling{std::make_shared<CancelOperation>(), hold_cycles};
+  operation_.emplace<Cancelling>(Cancelling{std::move(cancel), hold_cycles});
 }
 
 bool Client::IsRsiCancelled() const
@@ -616,18 +618,24 @@ void Client::AdvanceOperation()
       }
     }
 
-    if (auto * program = std::get_if<RsiProgram>(&operation_))
-    {
-      sampling_started = AdvanceRsiProgram(*program);
-    }
-    else if (auto * test = std::get_if<BrakeTesting>(&operation_))
-    {
-      AdvanceBrakeTest(*test);
-    }
-    else if (auto * cancelling = std::get_if<Cancelling>(&operation_))
-    {
-      cancel_result = AdvanceCancellation(*cancelling);
-    }
+    std::visit(
+      [this, &sampling_started, &cancel_result](auto & state)
+      {
+        using State = std::decay_t<decltype(state)>;
+        if constexpr (std::is_same_v<State, RsiProgram>)
+        {
+          sampling_started = AdvanceRsiProgram(state);
+        }
+        else if constexpr (std::is_same_v<State, BrakeTesting>)
+        {
+          AdvanceBrakeTest(state);
+        }
+        else if constexpr (std::is_same_v<State, Cancelling>)
+        {
+          cancel_result = AdvanceCancellation(state);
+        }
+      },
+      operation_);
   }
   if (cancel_result)
   {
@@ -720,13 +728,14 @@ bool Client::ResetProgramBeforeStart(DispatcherStartup & startup)
   {
     mxa_wrapper_.moveDisable();
     const auto result = mxa_wrapper_.cancelProgram();
+    const bool cancel_active = result.block_state == BLOCKSTATE::ACTIVE;
     // An error ends the cancel too: the start below still gets its chance
-    if (result.block_state == BLOCKSTATE::ACTIVE)
+    if (cancel_active && ++startup.pre_start_cycles < kPreStartCancelTimeoutCycles)
     {
-      if (++startup.pre_start_cycles < kPreStartCancelTimeoutCycles)
-      {
-        return false;
-      }
+      return false;
+    }
+    if (cancel_active)
+    {
       mxa_wrapper_.stopCancel();
     }
     startup.pre_start_cycles = 0;
@@ -737,12 +746,9 @@ bool Client::ResetProgramBeforeStart(DispatcherStartup & startup)
   if (startup.phase == Phase::WAITING_FOR_DISPATCHER)
   {
     // startMxAServer takes a running dispatcher as started, so wait until the cancelled one is gone
-    if (mxa_wrapper_.isServerActive())
+    if (mxa_wrapper_.isServerActive() && ++startup.pre_start_cycles < kDispatcherFreeTimeoutCycles)
     {
-      if (++startup.pre_start_cycles < kDispatcherFreeTimeoutCycles)
-      {
-        return false;
-      }
+      return false;
     }
     startup.stop_message_cycles = 0;
     startup.phase = Phase::STARTING;
