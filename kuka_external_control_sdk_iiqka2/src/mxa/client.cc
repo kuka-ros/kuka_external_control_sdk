@@ -674,7 +674,8 @@ void Client::AdvanceOperation()
   }
   if (update.rsi_error)
   {
-    event_handler_->OnError("RSI program failed with error ID " + std::to_string(*update.rsi_error));
+    event_handler_->OnError(
+      "RSI program failed with error ID " + std::to_string(*update.rsi_error));
   }
   else if (update.rsi_stopped)
   {
