@@ -63,20 +63,26 @@ approximately 500 ms.
 The application must bound its wait for the first RSI packet; an unacknowledged
 or aborted start is not automatically retried.
 
-Internally, the mxA client tracks dispatcher startup, RSI startup, and cancellation
-as separate synchronized state machines. Cancellation takes precedence over startup.
-The keep-alive loop delegates telegram reception, mxA initialization and error
-reporting, brake-test progression, and status dispatch to dedicated helpers.
-Status dispatch remains before output-buffer generation.
+The mxA client advances one operation at a time: idle, dispatcher startup for
+RSI or a brake test, RSI operation, brake testing, cancellation, or recovery.
+Dispatcher startup belongs to the operation that requested it. Link health is
+tracked separately; a receive timeout arms the program reset before the next
+dispatcher start. Status dispatch remains before output-buffer generation.
 
 `CancelRsiProgram()` waits up to one second, returning `TIMEOUT` if cancellation
 has not finished or `ERROR` if the controller rejects it. A new start is rejected
 while cancellation is in progress. For non-blocking use, call
 `RequestRsiProgramCancel()` and poll `IsRsiProgramCancelled()`; a terminal cancel
-error is reported through the event handler and leaves the query false. Retry the
-cancel or call `ResetRSI()` after handling the controller error. An mxA status handler can also override
-`OnTelegramReceived()` to observe every received telegram; this callback runs on
-the keep-alive thread and must not block or throw.
+error is reported through the event handler and leaves the query false. After
+handling the controller error, retry with `CancelRsiProgram()` and wait for `OK`
+before requesting new work. For non-blocking recovery, retry with
+`RequestRsiProgramCancel()` and wait for `IsRsiProgramCancelled()` to return true.
+A new operation clears the cancellation poll result without changing the result
+seen by callers already waiting on that cancellation.
+
+An mxA status handler can override `OnTelegramReceived()` to observe every
+received telegram; this callback runs on the keep-alive thread and must not
+block or throw.
 
 A failed cancellation does not resume the interrupted dispatcher startup. If
 dispatcher startup fails during a brake test, the client reports the startup

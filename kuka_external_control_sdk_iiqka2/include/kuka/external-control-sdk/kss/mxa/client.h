@@ -24,6 +24,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <variant>
 
 #include "kuka/external-control-sdk/common/irobot.h"
 #include "kuka/external-control-sdk/kss/configuration.h"
@@ -63,7 +64,8 @@ public:
   // True once the requested cancel is done and the client is reset
   bool IsRsiCancelled() const;
 
-  // Reset class to be able to start RSI again
+  // Clear the local RSI state or acknowledge a cancel failure. Does not interrupt a brake test
+  // or a cancellation that is still in progress.
   void ResetRSI();
 
   // Turn on drives
@@ -96,6 +98,54 @@ private:
     int error_code = 0;
   };
 
+  struct Idle
+  {
+    std::shared_ptr<CancelOperation> completed_cancel;
+  };
+  struct DispatcherStartup
+  {
+    enum class Owner
+    {
+      RSI,
+      BRAKE_TEST
+    };
+    enum class Phase
+    {
+      REQUESTED,
+      RESETTING_PROGRAM,
+      WAITING_FOR_DISPATCHER,
+      STARTING
+    };
+
+    Owner owner;
+    Phase phase = Phase::REQUESTED;
+    int pre_start_cycles = 0;
+    int stop_message_cycles = 0;
+    bool stop_message_reset_used = false;
+    bool advanced = false;
+  };
+  enum class RsiProgram
+  {
+    STARTING,
+    SAMPLING,
+    COMPLETE
+  };
+  struct BrakeTesting
+  {
+    BrakeTestStatus status{BrakeTestState::PREPARING, 0};
+  };
+  struct Cancelling
+  {
+    std::shared_ptr<CancelOperation> operation;
+    int hold_cycles;
+  };
+  // A distinct variant alternative for failed cancellation; recovery needs no state data.
+  struct RecoveryRequired
+  {
+  };
+  using Operation =
+    std::variant<Idle, DispatcherStartup, RsiProgram, BrakeTesting, Cancelling, RecoveryRequired>;
+
   // Start keep-alive thread
   void StartKeepAliveThread();
 
@@ -105,27 +155,20 @@ private:
 
   void ReportMxaError(int error_code, int runtime_major_version);
 
-  void HandleBrakeTest();
-
   void DispatchStatusUpdate(StatusUpdate & previous_status, bool & status_dispatched);
 
-  // One keep-alive cycle of the dispatcher start and the RSI start command
-  void HandleRsiStart();
-
-  // Cancels the robot program before a dispatcher start when one is due.
-  // Returns true once the dispatcher start may run
-  bool ResetProgramBeforeStart();
-
-  // One keep-alive cycle of a requested cancel
-  void HandleRsiCancel();
-
-  Status RequestRsiCancelHelper(std::shared_ptr<CancelOperation> & operation);
+  void AdvanceOperation();
 
   // These state transitions require state_mutex_.
-  void RequestDispatcherStart();
-  void AbandonDispatcherStart();
-  void BeginRsiCancel(int hold_cycles);
+  BLOCKRESULT AdvanceDispatcherStartup(DispatcherStartup & startup);
+  bool ResetProgramBeforeStart(DispatcherStartup & startup);
+  bool AdvanceRsiProgram(RsiProgram & program);
+  void AdvanceBrakeTest(BrakeTesting & test);
+  std::optional<BLOCKRESULT> AdvanceCancellation(Cancelling & cancelling);
   void FinishBrakeTest(BrakeTestStatus status);
+  void BeginRsiCancel(int hold_cycles);
+  Status RequestRsiCancelHelper(std::shared_ptr<CancelOperation> & operation);
+  bool BrakeTestActive() const;
 
   std::optional<int> CheckRosRuntimeVersion(mxAWrapper::VersionResult & version_result);
 
@@ -166,51 +209,21 @@ private:
   // A $CORRECTION stop is cleared only by a program reset, so the dispatcher
   // start cancels the program first after a new or a lost link
   std::atomic<bool> reset_before_start_{false};
-  enum class DispatcherState
-  {
-    IDLE,
-    REQUESTED,
-    RESETTING_PROGRAM,
-    WAITING_FOR_DISPATCHER,
-    STARTING
-  };
-  enum class RsiState
-  {
-    IDLE,
-    STARTING,
-    SAMPLING,
-    COMPLETE,
-    STOPPING
-  };
-  enum class CancelState
-  {
-    IDLE,
-    HOLDING,
-    CANCELLING,
-    COMPLETE,
-    FAILED
-  };
-  // These states and their counters are shared by API callers and the keep-alive thread.
+  // Shared by API callers and the keep-alive thread.
   mutable std::mutex state_mutex_;
-  DispatcherState dispatcher_state_ = DispatcherState::IDLE;
-  RsiState rsi_state_ = RsiState::IDLE;
-  CancelState cancel_state_ = CancelState::IDLE;
-  BrakeTestStatus brake_test_status_{};
-  int pre_start_cycles_ = 0;
+  Operation operation_{Idle{}};
+  BrakeTestStatus brake_test_result_{};
+  bool abandon_dispatcher_start_ = false;
   // Above the longest cancel seen on hardware
   static constexpr int kPreStartCancelTimeoutCycles = 125;
   static constexpr int kDispatcherFreeTimeoutCycles = 125;
   // Above a healthy confirm; a needless reset still fits the driver's first-read bound
   static constexpr int kStopMessageConfirmCycles = 125;
-  int stop_message_cycles_ = 0;
-  bool stop_message_reset_used_ = false;
   std::atomic<bool> connected_notification_sent_{false};
 
   // Let the RSI program end before the interpreter is stopped, about 50 ms
   static constexpr int kRsiCancelHoldCycles = 12;
-  int rsi_cancel_hold_cycles_ = 0;
   std::condition_variable cancel_finished_cv_;
-  std::shared_ptr<CancelOperation> cancel_operation_;
   // Upper bound on the destructor's cancel wait, so a down mxA link cannot
   // block destruction forever
   static constexpr std::chrono::milliseconds kCancelTimeout{1000};

@@ -276,8 +276,7 @@ public:
       wrapper.resetErrors();
       tick_++;
     }
-    client_.HandleRsiStart();
-    client_.HandleRsiCancel();
+    client_.AdvanceOperation();
     wrapper.setmxAInput(out_);
     krc_.ReadTelegram(out_);
   }
@@ -440,7 +439,7 @@ TEST(MxaReconnect, StartAfterTheStuckClientRunsTheFullAutoStart)
   EXPECT_EQ(krc.commands.back().tech_function, kTechFunctionStart);
   {
     std::lock_guard<std::mutex> lock(client->state_mutex_);
-    EXPECT_EQ(client->dispatcher_state_, Client::DispatcherState::IDLE);
+    EXPECT_TRUE(std::holds_alternative<Client::RsiProgram>(client->operation_));
   }
   client->ResetRSI();
 }
