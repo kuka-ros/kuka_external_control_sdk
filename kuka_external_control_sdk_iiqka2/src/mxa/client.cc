@@ -729,8 +729,9 @@ bool Client::ResetProgramBeforeStart(DispatcherStartup & startup)
     mxa_wrapper_.moveDisable();
     const auto result = mxa_wrapper_.cancelProgram();
     const bool cancel_active = result.block_state == BLOCKSTATE::ACTIVE;
+    startup.pre_start_cycles += cancel_active ? 1 : 0;
     // An error ends the cancel too: the start below still gets its chance
-    if (cancel_active && ++startup.pre_start_cycles < kPreStartCancelTimeoutCycles)
+    if (cancel_active && startup.pre_start_cycles < kPreStartCancelTimeoutCycles)
     {
       return false;
     }
@@ -746,7 +747,9 @@ bool Client::ResetProgramBeforeStart(DispatcherStartup & startup)
   if (startup.phase == Phase::WAITING_FOR_DISPATCHER)
   {
     // startMxAServer takes a running dispatcher as started, so wait until the cancelled one is gone
-    if (mxa_wrapper_.isServerActive() && ++startup.pre_start_cycles < kDispatcherFreeTimeoutCycles)
+    const bool server_active = mxa_wrapper_.isServerActive();
+    startup.pre_start_cycles += server_active ? 1 : 0;
+    if (server_active && startup.pre_start_cycles < kDispatcherFreeTimeoutCycles)
     {
       return false;
     }
