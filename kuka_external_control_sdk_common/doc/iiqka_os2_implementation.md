@@ -47,9 +47,18 @@ All other methods work as described in the generic `IRobot` interface descriptio
 
 ### mxA connection and recovery
 
-Only one mxA client can be set up per process because the mxA function blocks share
-axis-group state. After a new or interrupted link, starting the dispatcher may cancel
-the robot program to clear a stop; it does not resume interrupted motion.
+The mxA function blocks share process-wide axis-group state, which is reset during
+client setup while preserving order IDs. Multiple clients in one process are not
+isolated from this shared state. After a new or interrupted link, starting the
+dispatcher may cancel the robot program to clear a stop; it does not resume
+interrupted motion.
+
+If `KRC_AUTOSTART` remains in its stop-message confirmation state for 125 keep-alive
+cycles, the client requests one program reset before retrying dispatcher startup.
+This fallback handles latched stops such as `$CORRECTION`, which confirmation alone
+may not clear. The counter resets when the confirmation state ends, and the fallback
+is limited to once per start attempt. At a 4 ms telegram cadence, 125 cycles is
+approximately 500 ms.
 
 The application must bound its wait for the first RSI packet; an unacknowledged
 or aborted start is not automatically retried.

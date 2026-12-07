@@ -567,6 +567,7 @@ void Client::HandleRsiStart()
       auto result = mxa_wrapper_.startMxAServer();
       if (result.block_state != BLOCKSTATE::DONE)
       {
+        // A stalled stop-message confirm may need one program reset to clear a latched stop.
         if (!mxa_wrapper_.autoStartConfirmingStopMessage())
         {
           stop_message_cycles_ = 0;
