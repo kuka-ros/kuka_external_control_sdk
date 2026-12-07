@@ -742,5 +742,4 @@ bool Client::ResetProgramBeforeStart()
   }
   return true;
 }
-
 }  // namespace kuka::external::control::kss::mxa
