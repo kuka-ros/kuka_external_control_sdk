@@ -291,7 +291,7 @@ public:
 
     if (mxa_tech_function_m_.ERROR)
     {
-      const int error_id = static_cast<int>(mxa_tech_function_m_.ERRORID);
+      const auto error_id = static_cast<int>(mxa_tech_function_m_.ERRORID);
       resetRSI();
       return BLOCKRESULT(error_id);
     }

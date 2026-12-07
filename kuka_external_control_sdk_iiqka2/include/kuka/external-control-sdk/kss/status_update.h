@@ -85,7 +85,10 @@ public:
   // The mxA client calls this on its keep-alive thread for every received
   // telegram, before the status update and whether or not the status changed.
   // Runs on the keep-alive thread: must not block or throw
-  virtual void OnTelegramReceived() {}
+  virtual void OnTelegramReceived()
+  {
+    // Optional hook: handlers that only consume changed status updates need no per-telegram work.
+  }
 };
 
 }  // namespace kuka::external::control::kss

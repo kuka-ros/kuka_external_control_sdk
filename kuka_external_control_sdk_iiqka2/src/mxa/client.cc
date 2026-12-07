@@ -654,9 +654,13 @@ bool Client::ResetProgramBeforeStart()
   if (dispatcher_state_ == DispatcherState::WAITING_FOR_DISPATCHER)
   {
     // startMxAServer takes a running dispatcher as started, so wait until the cancelled one is gone
-    if (mxa_wrapper_.isServerActive() && ++pre_start_cycles_ < kDispatcherFreeTimeoutCycles)
+    if (mxa_wrapper_.isServerActive())
     {
-      return false;
+      ++pre_start_cycles_;
+      if (pre_start_cycles_ < kDispatcherFreeTimeoutCycles)
+      {
+        return false;
+      }
     }
     stop_message_cycles_ = 0;
     dispatcher_state_ = DispatcherState::STARTING;
