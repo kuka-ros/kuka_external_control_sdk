@@ -747,23 +747,42 @@ TEST_F(MxaRsiStart, ResetDuringDispatcherWaitKeepsResetArmed)
 TEST_F(MxaRsiStart, DispatcherWaitTimeoutRequiresRecovery)
 {
   using kuka::external::control::ReturnCode;
+  class RetryOnTimeout : public RecordingEventHandler
+  {
+  public:
+    explicit RetryOnTimeout(Client & client) : client_(client) {}
+
+    void OnError(const std::string & reason) override
+    {
+      RecordingEventHandler::OnError(reason);
+      retry_result =
+        client_.StartRSI(ControlMode::JOINT_POSITION_CONTROL, CycleTime::RSI_4MS).return_code;
+    }
+
+    ReturnCode retry_result = ReturnCode::UNSPECIFIED;
+
+  private:
+    Client & client_;
+  };
+
+  auto handler = std::make_unique<RetryOnTimeout>(client_);
+  auto * retry = handler.get();
+  client_.RegisterEventHandler(std::move(handler));
   client_.mxa_wrapper_.mxa_init_._DONE = true;
   client_.reset_before_start_ = true;
   StartRsi();
   ASSERT_TRUE(AdvanceToDispatcherWait());
   Cycles(Client::kDispatcherFreeTimeoutCycles - 1);
-  EXPECT_TRUE(handler_->errors.empty());
+  EXPECT_TRUE(retry->errors.empty());
 
   Cycle();
 
-  ASSERT_EQ(handler_->errors.size(), 1u);
-  EXPECT_NE(handler_->errors.front().find("timed out"), std::string::npos);
-  EXPECT_EQ(
-    client_.StartRSI(ControlMode::JOINT_POSITION_CONTROL, CycleTime::RSI_4MS).return_code,
-    ReturnCode::ERROR);
+  ASSERT_EQ(retry->errors.size(), 1u);
+  EXPECT_NE(retry->errors.front().find("timed out"), std::string::npos);
+  EXPECT_EQ(retry->retry_result, ReturnCode::ERROR);
   Cycles(5);
   EXPECT_TRUE(issued_.empty());
-  EXPECT_EQ(handler_->sampling_count, 0);
+  EXPECT_EQ(retry->sampling_count, 0);
 }
 
 TEST_F(MxaRsiStart, BrakeTestDispatcherWaitTimeoutStartsCleanup)

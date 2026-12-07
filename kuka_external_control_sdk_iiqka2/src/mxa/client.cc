@@ -615,9 +615,7 @@ void Client::DispatchStatusUpdate(StatusUpdate & previous_status, bool & status_
 
 void Client::AdvanceOperation()
 {
-  bool sampling_started = false;
-  bool dispatcher_timed_out = false;
-  std::optional<BLOCKRESULT> cancel_result;
+  OperationUpdate update;
   {
     std::lock_guard<std::mutex> lock(state_mutex_);
     if (abandon_dispatcher_start_)
@@ -627,57 +625,18 @@ void Client::AdvanceOperation()
       abandon_dispatcher_start_ = false;
     }
 
-    if (auto * startup = std::get_if<DispatcherStartup>(&operation_))
-    {
-      const bool brake_test = startup->owner == DispatcherStartup::Owner::BRAKE_TEST;
-      const auto result = AdvanceDispatcherStartup(*startup);
-      if (brake_test && result.block_state == BLOCKSTATE::ERROR)
-      {
-        FinishBrakeTest({BrakeTestState::ERROR, result.error_code});
-        return;
-      }
-      if (
-        result.block_state == BLOCKSTATE::ERROR && result.error_code == kDispatcherStillActiveError)
-      {
-        operation_ = RecoveryRequired{};
-        dispatcher_timed_out = true;
-      }
-      else
-      {
-        const bool first_brake_cycle = brake_test && !startup->advanced;
-        startup->advanced = true;
-        if (result.block_state != BLOCKSTATE::DONE)
-        {
-          return;
-        }
-        // New rising edge for the start command, the flag may be left set by a cancel
-        mxa_wrapper_.resetRSI();
-        if (brake_test)
-        {
-          operation_ = BrakeTesting{};
-          if (first_brake_cycle)
-          {
-            return;
-          }
-        }
-        else
-        {
-          operation_ = RsiProgram::STARTING;
-        }
-      }
-      if (dispatcher_timed_out)
-      {
-        event_handler_->OnError("MXA startup timed out waiting for the old dispatcher to stop");
-      }
-    }
-
-    std::visit(
-      [this, &sampling_started, &cancel_result](auto & state)
+    update = std::visit(
+      [this](auto & state) -> OperationUpdate
       {
         using State = std::decay_t<decltype(state)>;
-        if constexpr (std::is_same_v<State, RsiProgram>)
+        OperationUpdate result;
+        if constexpr (std::is_same_v<State, DispatcherStartup>)
         {
-          sampling_started = AdvanceRsiProgram(state);
+          return AdvanceStartupOperation(state);
+        }
+        else if constexpr (std::is_same_v<State, RsiProgram>)
+        {
+          result.sampling_started = AdvanceRsiProgram(state);
         }
         else if constexpr (std::is_same_v<State, BrakeTesting>)
         {
@@ -685,24 +644,71 @@ void Client::AdvanceOperation()
         }
         else if constexpr (std::is_same_v<State, Cancelling>)
         {
-          cancel_result = AdvanceCancellation(state);
+          result.cancel_result = AdvanceCancellation(state);
         }
+        return result;
       },
       operation_);
   }
-  if (cancel_result)
+  if (update.cancel_result)
   {
     cancel_finished_cv_.notify_all();
-    if (cancel_result->block_state == BLOCKSTATE::ERROR)
-    {
-      event_handler_->OnError(
-        "RSI program cancel failed with error ID: " + std::to_string(cancel_result->error_code));
-    }
   }
-  if (sampling_started)
+  if (update.cancel_result && update.cancel_result->block_state == BLOCKSTATE::ERROR)
+  {
+    event_handler_->OnError(
+      "RSI program cancel failed with error ID: " +
+      std::to_string(update.cancel_result->error_code));
+  }
+  if (update.dispatcher_timed_out)
+  {
+    event_handler_->OnError("MXA startup timed out waiting for the old dispatcher to stop");
+  }
+  if (update.sampling_started)
   {
     event_handler_->OnSampling();
   }
+}
+
+Client::OperationUpdate Client::AdvanceStartupOperation(DispatcherStartup & startup)
+{
+  OperationUpdate update;
+  const bool brake_test = startup.owner == DispatcherStartup::Owner::BRAKE_TEST;
+  const auto result = AdvanceDispatcherStartup(startup);
+  if (brake_test && result.block_state == BLOCKSTATE::ERROR)
+  {
+    FinishBrakeTest({BrakeTestState::ERROR, result.error_code});
+    return update;
+  }
+  if (result.block_state == BLOCKSTATE::ERROR && result.error_code == kDispatcherStillActiveError)
+  {
+    operation_ = RecoveryRequired{};
+    update.dispatcher_timed_out = true;
+    return update;
+  }
+
+  const bool first_brake_cycle = brake_test && !startup.advanced;
+  startup.advanced = true;
+  if (result.block_state != BLOCKSTATE::DONE)
+  {
+    return update;
+  }
+
+  // New rising edge for the start command, the flag may be left set by a cancel.
+  mxa_wrapper_.resetRSI();
+  if (!brake_test)
+  {
+    auto & program = operation_.emplace<RsiProgram>(RsiProgram::STARTING);
+    update.sampling_started = AdvanceRsiProgram(program);
+    return update;
+  }
+
+  auto & test = operation_.emplace<BrakeTesting>();
+  if (!first_brake_cycle)
+  {
+    AdvanceBrakeTest(test);
+  }
+  return update;
 }
 
 bool Client::AdvanceRsiProgram(RsiProgram & program)

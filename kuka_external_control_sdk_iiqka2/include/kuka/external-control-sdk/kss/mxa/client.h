@@ -146,6 +146,13 @@ private:
   using Operation =
     std::variant<Idle, DispatcherStartup, RsiProgram, BrakeTesting, Cancelling, RecoveryRequired>;
 
+  struct OperationUpdate
+  {
+    bool sampling_started = false;
+    bool dispatcher_timed_out = false;
+    std::optional<BLOCKRESULT> cancel_result;
+  };
+
   // Start keep-alive thread
   void StartKeepAliveThread();
 
@@ -160,6 +167,7 @@ private:
   void AdvanceOperation();
 
   // These state transitions require state_mutex_.
+  OperationUpdate AdvanceStartupOperation(DispatcherStartup & startup);
   BLOCKRESULT AdvanceDispatcherStartup(DispatcherStartup & startup);
   BLOCKRESULT ResetProgramBeforeStart(DispatcherStartup & startup);
   void AbandonDispatcherStartup();
