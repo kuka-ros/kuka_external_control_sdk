@@ -296,6 +296,20 @@ TEST_F(MxaRsiStart, CompletedCancelIsIdempotentUntilTheNextStart)
   EXPECT_FALSE(client_.IsRsiCancelled());
 }
 
+TEST_F(MxaRsiStart, BrakeTestRequestInvalidatesCompletedCancellation)
+{
+  client_.RequestRsiCancel();
+  Cycles(Client::kRsiCancelHoldCycles + 5);
+  ASSERT_TRUE(client_.IsRsiCancelled());
+  const auto completed = client_.cancel_operation_;
+
+  ASSERT_EQ(client_.RequestBrakeTest().return_code, kuka::external::control::ReturnCode::OK);
+
+  EXPECT_FALSE(client_.IsRsiCancelled());
+  EXPECT_TRUE(completed->finished);
+  EXPECT_TRUE(completed->succeeded);
+}
+
 TEST_F(MxaRsiStart, CancelErrorIsTerminalAndCanBeRetried)
 {
   StartRsi();
@@ -387,15 +401,36 @@ TEST_F(MxaRsiStart, DispatcherStartupErrorFinishesPendingBrakeTest)
   auto & group = KRC_AXISGROUPREFARR[kAxisGroup];
   group.AUTEXTSTATE.EXT = false;
   group.AUTEXTSTATE.PRO_ACT = false;
+  client_.TurnOnDrives();
   client_.mxa_wrapper_.mxa_auto_start_.EXECUTERESET = true;
   ASSERT_EQ(client_.RequestBrakeTest().return_code, kuka::external::control::ReturnCode::OK);
 
-  client_.HandleRsiStart();
+  Cycle();
+  client_.HandleBrakeTest();
 
   const auto brake_test_status = client_.GetBrakeTestStatus();
   EXPECT_EQ(brake_test_status.state, BrakeTestState::ERROR);
   EXPECT_EQ(brake_test_status.error_code, 523);
-  EXPECT_EQ(client_.dispatcher_state_, Client::DispatcherState::STARTING);
+  EXPECT_TRUE(CancelPending());
+  EXPECT_TRUE(cancels_.empty()) << "cancel issued before sending disabled outputs";
+  EXPECT_FALSE(group.AUTEXTCONTROL.MOVE_ENABLE);
+  EXPECT_FALSE(group.AUTEXTCONTROL.DRIVESON);
+  EXPECT_FALSE(group.AUTEXTCONTROL.DRIVESOFF);
+  EXPECT_EQ(client_.RequestBrakeTest().return_code, kuka::external::control::ReturnCode::ERROR);
+
+  group.AUTEXTSTATE.EXT = true;
+  group.INTFBERRORID = 0;
+  Cycles(Client::kRsiCancelHoldCycles + 10);
+
+  EXPECT_EQ(cancels_.size(), 1u);
+  EXPECT_TRUE(client_.IsRsiCancelled());
+  EXPECT_EQ(client_.GetBrakeTestStatus().error_code, 523);
+  EXPECT_FALSE(group.KRCCONTROL.RESET);
+  EXPECT_FALSE(group.AUTEXTCONTROL.MOVE_ENABLE);
+  EXPECT_EQ(client_.RequestBrakeTest().return_code, kuka::external::control::ReturnCode::OK);
+  EXPECT_FALSE(client_.IsRsiCancelled());
+  Cycle();
+  EXPECT_TRUE(group.AUTEXTCONTROL.MOVE_ENABLE);
 }
 
 TEST_F(MxaRsiStart, BlockingCancelWaitsForTheKeepAliveThread)
@@ -538,6 +573,28 @@ TEST_F(MxaRsiStart, CancelDuringADispatcherStartAbandonsIt)
   EXPECT_TRUE(group.KRCCONTROL.RESET);
   EXPECT_TRUE(group.AUTEXTCONTROL.MOVE_ENABLE);
   EXPECT_FALSE(group.AUTEXTCONTROL.EXT_START);
+}
+
+TEST_F(MxaRsiStart, FailedCancelDoesNotResumeDispatcherStart)
+{
+  auto & group = KRC_AXISGROUPREFARR[kAxisGroup];
+  group.AUTEXTSTATE.PRO_ACT = false;
+  group.AUTEXTSTATE.STOPMESS = true;
+  StartRsi();
+  Cycles(10);
+  ASSERT_TRUE(client_.mxa_wrapper_.autoStartConfirmingStopMessage());
+
+  client_.mxa_wrapper_.mxa_tech_function_s_.AXISGROUPIDX = 0;
+  ASSERT_EQ(client_.RequestRsiCancel().return_code, kuka::external::control::ReturnCode::OK);
+  Cycles(Client::kRsiCancelHoldCycles + 1);
+  ASSERT_EQ(client_.cancel_state_, Client::CancelState::FAILED);
+
+  group.AUTEXTCONTROL.CONF_MESS = false;
+  Cycle();
+
+  EXPECT_FALSE(group.AUTEXTCONTROL.CONF_MESS);
+  EXPECT_FALSE(group.AUTEXTCONTROL.MOVE_ENABLE);
+  EXPECT_FALSE(client_.mxa_wrapper_.mxa_auto_start_.BUSY);
 }
 
 TEST_F(MxaRsiStart, StoppedDispatcherIsStartedBeforeTheCommand)

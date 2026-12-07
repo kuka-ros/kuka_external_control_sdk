@@ -80,7 +80,7 @@ public:
   Status RegisterStatusUpdateHandler(std::unique_ptr<IStatusUpdateHandler> && handler);
 
   // Dispatcher startup failures end the attempt with ERROR and its error code.
-  // Dispatcher startup continues to retry independently of the brake-test status.
+  // Startup is not retried automatically; no new start is accepted while cleanup is pending.
   Status RequestBrakeTest();
 
   // Clear a finished brake-test status, including a startup error.
@@ -121,8 +121,11 @@ private:
 
   Status RequestRsiCancelHelper(std::shared_ptr<CancelOperation> & operation);
 
-  // Requires state_mutex_.
-  void ResetRsiState();
+  // These state transitions require state_mutex_.
+  void RequestDispatcherStart();
+  void AbandonDispatcherStart();
+  void BeginRsiCancel(int hold_cycles);
+  void FinishBrakeTest(BrakeTestStatus status);
 
   std::optional<int> CheckRosRuntimeVersion(mxAWrapper::VersionResult & version_result);
 
@@ -192,6 +195,7 @@ private:
   DispatcherState dispatcher_state_ = DispatcherState::IDLE;
   RsiState rsi_state_ = RsiState::IDLE;
   CancelState cancel_state_ = CancelState::IDLE;
+  BrakeTestStatus brake_test_status_{};
   int pre_start_cycles_ = 0;
   // Above the longest cancel seen on hardware
   static constexpr int kPreStartCancelTimeoutCycles = 125;
@@ -214,8 +218,6 @@ private:
   std::unique_ptr<IEventHandlerExtension> event_handler_extension_;
 
   std::unique_ptr<IStatusUpdateHandler> status_update_handler_;
-
-  std::atomic<BrakeTestStatus> brake_test_status_{};
 
   CycleTime cycle_time_ = CycleTime::UNSPECIFIED;
   ControlMode control_mode_ = ControlMode::UNSPECIFIED;

@@ -71,7 +71,10 @@ Status Client::Setup()
   {
     return {ReturnCode::ERROR, "MXA client already set up"};
   }
-  brake_test_status_.store({});
+  {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    brake_test_status_ = {};
+  }
 
   auto pub_setup_ret = udp_publisher_->Setup();
   if (pub_setup_ret != os::core::udp::communication::Publisher::ErrorCode::kSuccess)
@@ -121,7 +124,7 @@ Status Client::RegisterEventHandler(std::unique_ptr<EventHandler> && event_handl
 Status Client::StartRSI(ControlMode control_mode, CycleTime cycle_time)
 {
   std::lock_guard<std::mutex> lock(state_mutex_);
-  if (IsPending(brake_test_status_.load().state))
+  if (IsPending(brake_test_status_.state))
   {
     return {ReturnCode::ERROR, "Cannot start RSI while a brake test is pending or running"};
   }
@@ -138,14 +141,8 @@ Status Client::StartRSI(ControlMode control_mode, CycleTime cycle_time)
   cycle_time_ = cycle_time;
   stop_message_cycles_ = 0;
   stop_message_reset_used_ = false;
-  cancel_state_ = CancelState::IDLE;
   rsi_state_ = RsiState::STARTING;
-
-  // Start CMD dispatcher on first start
-  if (dispatcher_state_ == DispatcherState::IDLE)
-  {
-    dispatcher_state_ = DispatcherState::REQUESTED;
-  }
+  RequestDispatcherStart();
 
   return event_handler_set_
            ? Status{ReturnCode::OK, "RSI program start requested"}
@@ -188,7 +185,7 @@ Status Client::RequestRsiCancel()
 
 Status Client::RequestRsiCancelHelper(std::shared_ptr<CancelOperation> & operation)
 {
-  if (IsPending(brake_test_status_.load().state))
+  if (IsPending(brake_test_status_.state))
   {
     return {ReturnCode::ERROR, "Cannot cancel RSI while a brake test is pending or running"};
   }
@@ -197,10 +194,7 @@ Status Client::RequestRsiCancelHelper(std::shared_ptr<CancelOperation> & operati
     cancel_state_ == CancelState::COMPLETE)
   {
     operation = cancel_operation_;
-    if (operation != nullptr)
-    {
-      return {ReturnCode::OK, "RSI program cancel already requested"};
-    }
+    return {ReturnCode::OK, "RSI program cancel already requested"};
   }
 
   // No new start edge from now on, the keep-alive thread does the rest
@@ -208,11 +202,16 @@ Status Client::RequestRsiCancelHelper(std::shared_ptr<CancelOperation> & operati
   {
     rsi_state_ = RsiState::STOPPING;
   }
-  rsi_cancel_hold_cycles_ = kRsiCancelHoldCycles;
-  cancel_state_ = CancelState::HOLDING;
-  operation = std::make_shared<CancelOperation>();
-  cancel_operation_ = operation;
+  BeginRsiCancel(kRsiCancelHoldCycles);
+  operation = cancel_operation_;
   return {ReturnCode::OK, "RSI program cancel requested"};
+}
+
+void Client::BeginRsiCancel(int hold_cycles)
+{
+  cancel_operation_ = std::make_shared<CancelOperation>();
+  rsi_cancel_hold_cycles_ = hold_cycles;
+  cancel_state_ = CancelState::HOLDING;
 }
 
 bool Client::IsRsiCancelled() const
@@ -247,11 +246,11 @@ void Client::HandleRsiCancel()
     {
       return;
     }
+    AbandonDispatcherStart();
     if (result.block_state == BLOCKSTATE::DONE)
     {
       // Reset before reporting, so a start may follow at once
-      mxa_wrapper_.stopAutoStart();
-      ResetRsiState();
+      rsi_state_ = RsiState::IDLE;
       cancel_state_ = CancelState::COMPLETE;
     }
     else
@@ -259,10 +258,6 @@ void Client::HandleRsiCancel()
       cancel_state_ = CancelState::FAILED;
       cancel_failed = true;
       cancel_error_code = result.error_code;
-    }
-    if (cancel_operation_ == nullptr)
-    {
-      cancel_operation_ = std::make_shared<CancelOperation>();
     }
     cancel_operation_->finished = true;
     cancel_operation_->succeeded = !cancel_failed;
@@ -279,16 +274,31 @@ void Client::HandleRsiCancel()
 void Client::ResetRSI()
 {
   std::lock_guard<std::mutex> lock(state_mutex_);
-  ResetRsiState();
+  rsi_state_ = RsiState::IDLE;
+  dispatcher_state_ = DispatcherState::IDLE;
   if (cancel_state_ == CancelState::COMPLETE || cancel_state_ == CancelState::FAILED)
   {
     cancel_state_ = CancelState::IDLE;
   }
 }
 
-void Client::ResetRsiState()
+void Client::RequestDispatcherStart()
 {
-  rsi_state_ = RsiState::IDLE;
+  if (cancel_state_ == CancelState::COMPLETE)
+  {
+    // Blocking callers retain their own copy of the completed operation.
+    cancel_operation_.reset();
+    cancel_state_ = CancelState::IDLE;
+  }
+  if (dispatcher_state_ == DispatcherState::IDLE)
+  {
+    dispatcher_state_ = DispatcherState::REQUESTED;
+  }
+}
+
+void Client::AbandonDispatcherStart()
+{
+  mxa_wrapper_.stopAutoStart();
   dispatcher_state_ = DispatcherState::IDLE;
 }
 
@@ -308,31 +318,28 @@ Status Client::RequestBrakeTest()
     return {ReturnCode::ERROR, "Cannot request a brake test while RSI is running"};
   }
 
-  auto current_status = brake_test_status_.load();
-  if (
-    current_status.state == BrakeTestState::REQUESTED ||
-    current_status.state == BrakeTestState::PREPARING ||
-    current_status.state == BrakeTestState::RUNNING)
+  if (IsPending(brake_test_status_.state))
   {
     return {ReturnCode::WARN, "Brake test already pending or running"};
   }
 
-  brake_test_status_.store({BrakeTestState::REQUESTED, 0});
-  if (dispatcher_state_ == DispatcherState::IDLE)
-  {
-    dispatcher_state_ = DispatcherState::REQUESTED;
-  }
+  brake_test_status_ = {BrakeTestState::REQUESTED, 0};
+  RequestDispatcherStart();
   return {ReturnCode::OK, "Brake test requested"};
 }
 
-BrakeTestStatus Client::GetBrakeTestStatus() const { return brake_test_status_.load(); }
+BrakeTestStatus Client::GetBrakeTestStatus() const
+{
+  std::lock_guard<std::mutex> lock(state_mutex_);
+  return brake_test_status_;
+}
 
 void Client::ResetBrakeTestStatus()
 {
-  auto status = brake_test_status_.load();
-  if (IsFinished(status.state))
+  std::lock_guard<std::mutex> lock(state_mutex_);
+  if (IsFinished(brake_test_status_.state))
   {
-    brake_test_status_.compare_exchange_strong(status, BrakeTestStatus{});
+    brake_test_status_ = {};
   }
 }
 
@@ -523,13 +530,11 @@ void Client::ReportMxaError(int error_code, int runtime_major_version)
 
 void Client::HandleBrakeTest()
 {
-  const auto previous_brake_test_status = brake_test_status_.load();
-  auto brake_test_status = previous_brake_test_status;
-
-  switch (brake_test_status.state)
+  std::lock_guard<std::mutex> lock(state_mutex_);
+  switch (brake_test_status_.state)
   {
     case BrakeTestState::REQUESTED:
-      brake_test_status.state = BrakeTestState::PREPARING;
+      brake_test_status_.state = BrakeTestState::PREPARING;
       break;
     case BrakeTestState::PREPARING:
       if (!mxa_wrapper_.isServerActive())
@@ -540,36 +545,39 @@ void Client::HandleBrakeTest()
         const auto prepare_result = mxa_wrapper_.prepareBrakeTest();
         if (prepare_result.block_state == BLOCKSTATE::ERROR)
         {
-          brake_test_status.state = BrakeTestState::ERROR;
-          brake_test_status.error_code = prepare_result.error_code;
+          FinishBrakeTest({BrakeTestState::ERROR, prepare_result.error_code});
         }
         else if (prepare_result.block_state == BLOCKSTATE::DONE)
         {
-          brake_test_status.state = BrakeTestState::RUNNING;
+          brake_test_status_.state = BrakeTestState::RUNNING;
         }
       }
       break;
     case BrakeTestState::RUNNING:
-      brake_test_status = mxa_wrapper_.processBrakeTest();
+    {
+      const auto result = mxa_wrapper_.processBrakeTest();
+      if (IsFinished(result.state))
+      {
+        FinishBrakeTest(result);
+      }
+      else
+      {
+        brake_test_status_ = result;
+      }
       break;
+    }
     default:
       break;
   }
+}
 
-  if (!IsFinished(previous_brake_test_status.state) && IsFinished(brake_test_status.state))
-  {
-    mxa_wrapper_.moveDisable();
-    {
-      std::lock_guard<std::mutex> cancel_lock(state_mutex_);
-      rsi_cancel_hold_cycles_ = 0;
-      cancel_state_ = CancelState::CANCELLING;
-      cancel_operation_ = std::make_shared<CancelOperation>();
-    }
-    mxa_wrapper_.drivesOff();
-  }
-
-  auto expected_brake_test_status = previous_brake_test_status;
-  brake_test_status_.compare_exchange_strong(expected_brake_test_status, brake_test_status);
+void Client::FinishBrakeTest(BrakeTestStatus status)
+{
+  AbandonDispatcherStart();
+  mxa_wrapper_.moveDisableAndDrivesOff();
+  // Send the disabled outputs before advancing cancellation, even on a startup error.
+  BeginRsiCancel(1);
+  brake_test_status_ = status;
 }
 
 void Client::DispatchStatusUpdate(StatusUpdate & previous_status, bool & status_dispatched)
@@ -623,20 +631,13 @@ void Client::HandleRsiStart()
       {
         return;
       }
-      auto result = mxa_wrapper_.startMxAServer();
+      const auto result = mxa_wrapper_.startMxAServer();
       if (result.block_state != BLOCKSTATE::DONE)
       {
-        if (result.block_state == BLOCKSTATE::ERROR)
+        if (result.block_state == BLOCKSTATE::ERROR && IsPending(brake_test_status_.state))
         {
-          auto previous_status = brake_test_status_.load();
-          while (IsPending(previous_status.state))
-          {
-            const BrakeTestStatus failed_status{BrakeTestState::ERROR, result.error_code};
-            if (brake_test_status_.compare_exchange_weak(previous_status, failed_status))
-            {
-              break;
-            }
-          }
+          FinishBrakeTest({BrakeTestState::ERROR, result.error_code});
+          return;
         }
         // A stalled stop-message confirm may need one program reset to clear a latched stop.
         if (!mxa_wrapper_.autoStartConfirmingStopMessage())

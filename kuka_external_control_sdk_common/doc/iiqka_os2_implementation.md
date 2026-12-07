@@ -78,6 +78,12 @@ cancel or call `ResetRSI()` after handling the controller error. An mxA status h
 `OnTelegramReceived()` to observe every received telegram; this callback runs on
 the keep-alive thread and must not block or throw.
 
+A failed cancellation does not resume the interrupted dispatcher startup. If
+dispatcher startup fails during a brake test, the client reports the startup
+error and runs brake-test cleanup: it disables motion, requests drives off,
+and schedules program cancellation. Dispatcher startup is not retried
+automatically after this error; submit a new request after cleanup.
+
 If you wish to look into the implementation, you may want to start with [`robot_interface.h`](../../kuka_external_control_sdk_iiqka2/include/kuka/external-control-sdk/kss/eki/robot_interface.h).
 
 ## Convenience Wrapper Class

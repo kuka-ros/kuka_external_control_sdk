@@ -436,6 +436,15 @@ public:
     mxa_aut_ext_.DRIVES_OFF = false;
   }
 
+  void moveDisableAndDrivesOff()
+  {
+    moveDisable();
+    drivesOff();
+    mxa_aut_ext_.OnCycle();
+    // The block only sets this output; discard any drive-on request from earlier in the cycle.
+    KRC_AXISGROUPREFARR[DEFAULT_AXISGROUP_ID].AUTEXTCONTROL.DRIVESON = false;
+  }
+
   void drivesOn()
   {
     mxa_aut_ext_.DRIVES_ON = true;
