@@ -658,4 +658,3 @@ TEST(MxaTelegram, BitsNoBlockWritesAreSentAsZero)
   EXPECT_EQ(telegram[7], 0);
   client->~Client();
 }
-

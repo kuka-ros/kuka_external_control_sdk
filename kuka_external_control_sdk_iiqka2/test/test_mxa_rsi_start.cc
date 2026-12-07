@@ -18,8 +18,8 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-#include <chrono>
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <string>
 #include <thread>
@@ -303,7 +303,8 @@ TEST_F(MxaRsiStart, CancelErrorIsTerminalAndCanBeRetried)
   ASSERT_EQ(issued_.size(), 1u);
 
   client_.mxa_wrapper_.mxa_tech_function_s_.AXISGROUPIDX = 0;
-  std::atomic<int> cancel_return_code{static_cast<int>(kuka::external::control::ReturnCode::UNSPECIFIED)};
+  std::atomic<int> cancel_return_code{
+    static_cast<int>(kuka::external::control::ReturnCode::UNSPECIFIED)};
   std::thread cancel([this, &cancel_return_code]
                      { cancel_return_code = static_cast<int>(client_.CancelRSI().return_code); });
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
