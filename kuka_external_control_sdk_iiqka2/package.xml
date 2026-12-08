@@ -6,6 +6,7 @@
   <description>iiQKA.OS2 client library for the KUKA external control SDK</description>
   <maintainer email="tamas.pepo@kuka.com">Tamas Pepo</maintainer>
   <maintainer email="aron.svastits@kuka.com">Aron Svastits</maintainer>
+  <maintainer email="balint.rozgonyi@kuka.com">Balint Rozgonyi</maintainer>
   <license>Apache-2.0</license>
 
   <buildtool_depend>cmake</buildtool_depend>
