@@ -74,7 +74,7 @@ struct StatusUpdate
   // mxA $STOPMESS: a stop message is active on the controller
   bool stop_message_active_;
   // mxA: the MOVE_ENABLE bit of the last telegram sent; the controller does not report $MOVE_ENABLE
-  bool move_enable_sent_;
+  bool move_enable_sent_;  // MOVE_ENABLE in the last locally successful send, not a controller ACK.
 };
 
 class IStatusUpdateHandler

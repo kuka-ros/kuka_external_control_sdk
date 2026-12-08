@@ -24,9 +24,13 @@ bool Endpoint::Setup(const std::string & local_ip, uint16_t local_udp_port)
 {
   os::core::udp::communication::SocketAddress replier_address(local_ip, local_udp_port);
 
-  return (replier_socket_ =
-            std::make_unique<os::core::udp::communication::Replier>(replier_address))
-           ->Setup() == 0;
+  auto replier = std::make_unique<os::core::udp::communication::Replier>(replier_address);
+  if (replier->Setup() != 0)
+  {
+    return false;
+  }
+  replier_socket_ = std::move(replier);
+  return true;
 }
 
 bool Endpoint::ReceiveOrTimeout(std::chrono::milliseconds receive_request_timeout)
@@ -73,6 +77,10 @@ bool Endpoint::IsRequestActive() { return replier_socket_->IsRequestActive(); }
 bool Endpoint::DiscardRequestsUntil(std::chrono::steady_clock::time_point deadline)
 {
   using ErrorCode = os::core::udp::communication::Replier::ErrorCode;
+  if (!replier_socket_ || std::chrono::steady_clock::now() >= deadline)
+  {
+    return false;
+  }
   replier_socket_->Reset();
   while (std::chrono::steady_clock::now() < deadline)
   {

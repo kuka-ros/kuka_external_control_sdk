@@ -53,11 +53,18 @@ isolated from this shared state. After a new or interrupted link, starting the
 dispatcher may cancel the robot program to clear a stop; it does not resume
 interrupted motion.
 
-If the old dispatcher remains active after the program reset and its bounded
-wait, RSI startup reports an error through the event handler and requires
-recovery. After handling the controller condition, retry cancellation through
+If the old dispatcher remains active or the command slot is still occupied
+after the program reset and its bounded wait, RSI startup reports an error
+through the event handler and requires recovery. After handling the controller
+condition, retry cancellation through
 the robot interface before requesting another start. For a brake test, this
-timeout is reported as `ERROR` with SDK error code `-1` and runs brake-test cleanup.
+timeout is reported as `ERROR` with SDK error code `-1` (dispatcher still
+active) or `-2` (command slot still occupied) and runs brake-test cleanup.
+
+After the SDK has notified a handler with `OnConnected()`, a receive timeout
+triggers `OnDisconnected()`. The next initialized receive cycle reports
+`OnConnected()` again. `move_enable_sent_` reports the bit in the last
+successful local UDP send, not receipt by the controller.
 
 If `KRC_AUTOSTART` remains in its stop-message confirmation state for 125 keep-alive
 cycles, the client requests one program reset before retrying dispatcher startup.

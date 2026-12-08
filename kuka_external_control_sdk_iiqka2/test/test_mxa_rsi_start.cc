@@ -29,6 +29,7 @@
 #include "kuka/external-control-sdk/kss/mxa/client.h"
 #undef private
 #include "kuka/external-control-sdk/kss/rsi/endpoint.h"
+#include "kuka/external-control-sdk/kss/rsi/robot_interface.h"
 
 using kuka::external::control::ControlMode;
 using kuka::external::control::EventHandler;
@@ -112,11 +113,16 @@ protected:
   // One keep-alive cycle, with the KRC echoing every new command
   void Cycle()
   {
+    auto & group = KRC_AXISGROUPREFARR[kAxisGroup];
+    if (group.COMMAND.ORDERID == group.CMDSTATE.ORDERIDRET)
+    {
+      group.COMMAND.ORDERID = 0;
+      group.COMMAND.COMMANDID = 0;
+    }
     client_.mxa_wrapper_.mxa_aut_ext_.OnCycle();
     client_.AdvanceOperation();
 
-    auto & group = KRC_AXISGROUPREFARR[kAxisGroup];
-    if (group.COMMAND.ORDERID != 0 && group.COMMAND.ORDERID != group.CMDSTATE.ORDERIDRET)
+    if (group.COMMAND.ORDERID != 0 && group.COMMAND.ORDERID != last_seen_order_)
     {
       EXPECT_EQ(group.COMMAND.COMMANDID, kTechFunctionCmdId);
       if (group.COMMAND.CMDPARINT[41] == kTechFunctionCancel)
@@ -128,6 +134,10 @@ protected:
         EXPECT_EQ(group.COMMAND.CMDPARINT[41], kTechFunctionStart);
         issued_.push_back(group.COMMAND.ORDERID);
       }
+      last_seen_order_ = group.COMMAND.ORDERID;
+    }
+    if (acknowledge_commands_ && group.COMMAND.ORDERID != 0)
+    {
       group.CMDSTATE.ORDERIDRET = group.COMMAND.ORDERID;
       group.CMDSTATE.CMDIDRET = group.COMMAND.COMMANDID;
     }
@@ -166,6 +176,8 @@ protected:
   RecordingEventHandler * handler_ = nullptr;
   std::vector<int> issued_;
   std::vector<int> cancels_;
+  int last_seen_order_ = 0;
+  bool acknowledge_commands_ = true;
 };
 
 TEST_F(MxaRsiStart, RunningDispatcherGetsOneStartCommand)
@@ -195,6 +207,7 @@ TEST_F(MxaRsiStart, SecondStartAfterCancelGetsANewCommand)
 
 TEST_F(MxaRsiStart, UnacknowledgedStartIsNotRetried)
 {
+  acknowledge_commands_ = false;
   StartRsi();
   Cycles(2000);
 
@@ -227,6 +240,8 @@ TEST(MxaRsiSession, DiscardsBothThePendingRequestAndQueuedDatagrams)
   ASSERT_EQ(sender.SendTo(address, &packet, sizeof(packet)), 1);
   ASSERT_EQ(sender.SendTo(address, &packet, sizeof(packet)), 1);
   ASSERT_TRUE(endpoint.ReceiveOrTimeout(std::chrono::milliseconds(100)));
+  EXPECT_FALSE(endpoint.DiscardRequestsUntil(std::chrono::steady_clock::now()));
+  EXPECT_TRUE(endpoint.IsRequestActive());
   ASSERT_TRUE(endpoint.DiscardRequestsUntil(
     std::chrono::steady_clock::now() + std::chrono::milliseconds(100)));
 
@@ -234,6 +249,95 @@ TEST(MxaRsiSession, DiscardsBothThePendingRequestAndQueuedDatagrams)
   ASSERT_EQ(sender.SendTo(address, &packet, sizeof(packet)), 1);
   ASSERT_TRUE(endpoint.ReceiveOrTimeout(std::chrono::milliseconds(100)));
   EXPECT_EQ(endpoint.GetReceivedMessage(), "2");
+}
+
+TEST(MxaRsiSession, RejectsDrainBeforeSetup)
+{
+  kuka::external::control::kss::rsi::Endpoint endpoint;
+  EXPECT_FALSE(endpoint.DiscardRequestsUntil(
+    std::chrono::steady_clock::now() + std::chrono::milliseconds(100)));
+}
+
+TEST(MxaRsiSession, ExpiredPreparationPreservesInitialPositions)
+{
+  struct TestRobot : kuka::external::control::kss::rsi::Robot
+  {
+    using Robot::Robot;
+    using Robot::control_signal_;
+    using Robot::initial_motion_state_;
+  };
+  using namespace kuka::external::control::kss;
+  Configuration config;
+  config.dof = 1;
+  config.joint_configs.emplace_back("A1", JointConfiguration::Type::REVOLUTE, false);
+  TestRobot robot(config);
+  robot.control_signal_.SetInitialPositions(robot.initial_motion_state_);
+  ASSERT_TRUE(robot.control_signal_.InitialPositionsSet());
+
+  EXPECT_EQ(
+    robot.PrepareRsiSession(std::chrono::steady_clock::now()).return_code,
+    kuka::external::control::ReturnCode::TIMEOUT);
+  EXPECT_TRUE(robot.control_signal_.InitialPositionsSet());
+}
+
+TEST_F(MxaRsiStart, ReceiveTimeoutOnlyDisconnectsAnAnnouncedConnection)
+{
+  struct ConnectionEvents : kuka::external::control::kss::IEventHandlerExtension
+  {
+    void OnConnected(const kuka::external::control::kss::InitializationData &) override {}
+    void OnDisconnected() override { ++disconnects; }
+    int disconnects = 0;
+  };
+  auto extension = std::make_unique<ConnectionEvents>();
+  auto * events = extension.get();
+  client_.RegisterEventHandlerExtension(std::move(extension));
+  using os::core::udp::communication::Subscriber;
+  ASSERT_EQ(client_.udp_subscriber_->Setup(), Subscriber::ErrorCode::kSuccess);
+  const auto tick = Client::kInitTimeoutTicks + 1;
+
+  EXPECT_FALSE(client_.ReceiveTelegram(tick, true));
+  EXPECT_EQ(events->disconnects, 0);
+
+  client_.connected_notification_sent_ = true;
+  EXPECT_FALSE(client_.ReceiveTelegram(tick, true));
+  EXPECT_EQ(events->disconnects, 1);
+  EXPECT_FALSE(client_.connected_notification_sent_);
+}
+
+TEST_F(MxaRsiStart, AbortedCancelEndsWithRecoveryRequired)
+{
+  ASSERT_EQ(client_.RequestRsiCancel().return_code, kuka::external::control::ReturnCode::OK);
+  Cycles(Client::kRsiCancelHoldCycles + 1);
+  ASSERT_EQ(cancels_.size(), 1u);
+  ReportOrderState(cancels_.front(), kOrderStateAborted);
+  Cycles(5);
+
+  EXPECT_FALSE(client_.mxa_wrapper_.mxa_tech_function_s_.EXECUTECMD);
+  EXPECT_TRUE(std::holds_alternative<Client::RecoveryRequired>(client_.operation_));
+  EXPECT_FALSE(client_.IsRsiCancelled());
+  ASSERT_EQ(handler_->errors.size(), 1u);
+  EXPECT_NE(handler_->errors.front().find("aborted"), std::string::npos);
+}
+
+TEST_F(MxaRsiStart, OccupiedCommandSlotPreventsStartupAfterReset)
+{
+  auto & group = KRC_AXISGROUPREFARR[kAxisGroup];
+  group.AUTEXTSTATE.PRO_ACT = false;
+  client_.mxa_wrapper_.mxa_init_._DONE = true;
+  client_.reset_before_start_ = true;
+  acknowledge_commands_ = false;
+  StartRsi();
+  ASSERT_TRUE(AdvanceToDispatcherWait());
+  ASSERT_EQ(cancels_.size(), 1u);
+  ASSERT_EQ(group.COMMAND.ORDERID, cancels_.front());
+
+  Cycles(Client::kDispatcherFreeTimeoutCycles);
+
+  EXPECT_TRUE(issued_.empty());
+  EXPECT_FALSE(group.KRCCONTROL.RESET);
+  EXPECT_TRUE(std::holds_alternative<Client::RecoveryRequired>(client_.operation_));
+  ASSERT_EQ(handler_->errors.size(), 1u);
+  EXPECT_NE(handler_->errors.front().find("command slot"), std::string::npos);
 }
 
 TEST_F(MxaRsiStart, CancelStopsAPendingStart)
@@ -338,8 +442,8 @@ TEST_F(MxaRsiStart, BrakeTestRequestInvalidatesCompletedCancellation)
   ASSERT_EQ(client_.RequestBrakeTest().return_code, kuka::external::control::ReturnCode::OK);
 
   EXPECT_FALSE(client_.IsRsiCancelled());
-  EXPECT_TRUE(completed->finished);
-  EXPECT_TRUE(completed->succeeded);
+  ASSERT_TRUE(completed->result);
+  EXPECT_EQ(completed->result->block_state, BLOCKSTATE::DONE);
 }
 
 TEST_F(MxaRsiStart, CancelErrorIsTerminalAndCanBeRetried)
@@ -603,16 +707,24 @@ TEST_F(MxaRsiStart, StopMessageIsReadFromTheAutomaticExternalState)
 
 TEST_F(MxaRsiStart, SentMoveEnableIsTheTelegramBitNotTheInput)
 {
+  using os::core::udp::communication::Publisher;
+  using os::core::udp::communication::SocketAddress;
+  const auto local_publisher = [] {
+    return std::make_unique<Publisher>(
+      SocketAddress("127.0.0.1", GetEphemeralUdpPort()), SocketAddress(), false);
+  };
+  client_.udp_publisher_ = local_publisher();
+  ASSERT_EQ(client_.udp_publisher_->Setup(), Publisher::ErrorCode::kSuccess);
   auto & group = KRC_AXISGROUPREFARR[kAxisGroup];
   auto & wrapper = client_.mxa_wrapper_;
-  uint8_t telegram[256] = {};
-  EXPECT_FALSE(wrapper.moveEnableSent()) << "reported before any telegram";
+  auto & telegram = client_.write_buffer_;
 
   wrapper.mxa_aut_ext_.OnCycle();
   wrapper.setmxAInput(telegram);
   ASSERT_TRUE(group.AUTEXTCONTROL.MOVE_ENABLE);
-  EXPECT_TRUE(wrapper.moveEnableSent());
   EXPECT_EQ(telegram[1] & (1 << 3), 1 << 3);
+  client_.SendTelegram();
+  ASSERT_TRUE(client_.last_sent_move_enable_);
 
   // A latched error keeps the bit off while the input stays on
   group.INTFBERRORID = 532;
@@ -620,8 +732,14 @@ TEST_F(MxaRsiStart, SentMoveEnableIsTheTelegramBitNotTheInput)
   wrapper.mxa_aut_ext_.OnCycle();
   wrapper.setmxAInput(telegram);
   ASSERT_TRUE(group.AUTEXTCONTROL.MOVE_ENABLE);
-  EXPECT_FALSE(wrapper.moveEnableSent());
   EXPECT_EQ(telegram[1] & (1 << 3), 0);
+
+  client_.udp_publisher_ = local_publisher();
+  client_.SendTelegram();
+  EXPECT_TRUE(client_.last_sent_move_enable_) << "a failed send must not change the last sent bit";
+  ASSERT_EQ(client_.udp_publisher_->Setup(), Publisher::ErrorCode::kSuccess);
+  client_.SendTelegram();
+  EXPECT_FALSE(client_.last_sent_move_enable_);
 }
 
 // As on hardware: a dispatcher start stuck on a stop message, a cancel, a new start

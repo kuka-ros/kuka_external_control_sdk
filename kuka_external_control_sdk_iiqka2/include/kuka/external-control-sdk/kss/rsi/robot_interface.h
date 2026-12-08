@@ -55,6 +55,8 @@ public:
 
   BaseControlSignal & GetControlSignal() override;
   Status ResetControlSignal() override;
+  // An already-expired deadline leaves the session unchanged. Once preparation begins, it resets
+  // the control signal and may discard pending requests even if draining fails.
   Status PrepareRsiSession(std::chrono::steady_clock::time_point deadline);
   BaseMotionState & GetLastMotionState() override;
 

@@ -141,6 +141,10 @@ BaseControlSignal & Robot::GetControlSignal() { return control_signal_; }
 
 Status Robot::PrepareRsiSession(std::chrono::steady_clock::time_point deadline)
 {
+  if (std::chrono::steady_clock::now() >= deadline)
+  {
+    return {ReturnCode::TIMEOUT, "RSI session preparation deadline already passed"};
+  }
   control_signal_.Reset();
   if (!endpoint_.DiscardRequestsUntil(deadline))
   {

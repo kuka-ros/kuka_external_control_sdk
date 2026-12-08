@@ -187,6 +187,12 @@ public:
     mxa_tech_function_s_.OnCycle();
   }
 
+  bool commandSlotOccupied() const
+  {
+    const auto & command = KRC_AXISGROUPREFARR[DEFAULT_AXISGROUP_ID].COMMAND;
+    return command.ORDERID != 0 || command.COMMANDID != 0;
+  }
+
   // Drop the execute flag so the next processRSI call makes a new rising edge
   void resetRSI()
   {
@@ -212,11 +218,25 @@ public:
       mxa_tech_function_s_.OnCycle();
       return BLOCKRESULT(error_id);
     }
-    else if (mxa_tech_function_s_.DONE)
+    // The direct-execute block can report DONE on acknowledgment even if the same
+    // telegram says the controller aborted the order.
+    MXA_GETORDERSTATE cancel_order;
+    cancel_order.AXISGROUPIDX = mxa_tech_function_s_.AXISGROUPIDX;
+    cancel_order.ORDERID = mxa_tech_function_s_.ORDERID;
+    if (cancel_order.ORDERID != 0)
     {
-      mxa_tech_function_s_.EXECUTECMD = false;
-      mxa_tech_function_s_.OnCycle();
-      return BLOCKRESULT(BLOCKSTATE(BLOCKSTATE::DONE));
+      cancel_order.OnCycle();
+    }
+    constexpr int kAbortedOrderState = 8;
+    if (mxa_tech_function_s_.ABORTED || cancel_order.ORDERSTATE == kAbortedOrderState)
+    {
+      stopCancel();
+      return BLOCKRESULT(BLOCKSTATE::ABORTED);
+    }
+    if (mxa_tech_function_s_.DONE)
+    {
+      stopCancel();
+      return BLOCKRESULT(BLOCKSTATE::DONE);
     }
     return BLOCKRESULT(BLOCKSTATE(BLOCKSTATE::ACTIVE));
   }

@@ -93,9 +93,7 @@ public:
 private:
   struct CancelOperation
   {
-    bool finished = false;
-    bool succeeded = false;
-    int error_code = 0;
+    std::optional<BLOCKRESULT> result;
   };
 
   struct Idle
@@ -149,7 +147,7 @@ private:
   struct OperationUpdate
   {
     bool sampling_started = false;
-    bool dispatcher_timed_out = false;
+    const char * startup_error = nullptr;
     bool rsi_stopped = false;
     std::optional<int> rsi_error;
     std::optional<BLOCKRESULT> cancel_result;
@@ -159,6 +157,7 @@ private:
   void StartKeepAliveThread();
 
   bool ReceiveTelegram(int tick, bool connected);
+  void SendTelegram();
 
   void ProcessMxaCycle(mxAWrapper::VersionResult & version_result);
 
@@ -229,9 +228,11 @@ private:
   static constexpr int kPreStartCancelTimeoutCycles = 125;
   static constexpr int kDispatcherFreeTimeoutCycles = 125;
   static constexpr int kDispatcherStillActiveError = -1;
+  static constexpr int kCommandSlotOccupiedError = -2;
   // Above a healthy confirm; a needless reset still fits the driver's first-read bound
   static constexpr int kStopMessageConfirmCycles = 125;
   std::atomic<bool> connected_notification_sent_{false};
+  bool last_sent_move_enable_ = false;
 
   // Let the RSI program end before the interpreter is stopped, about 50 ms
   static constexpr int kRsiCancelHoldCycles = 12;

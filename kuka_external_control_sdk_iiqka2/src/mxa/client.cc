@@ -28,6 +28,17 @@ using kuka::external::control::ControlMode;
 
 namespace kuka::external::control::kss::mxa
 {
+namespace
+{
+std::string CancelFailureMessage(const BLOCKRESULT & result)
+{
+  if (result.block_state == BLOCKSTATE::ABORTED)
+  {
+    return "Controller aborted RSI program cancellation";
+  }
+  return "RSI program cancel failed with error ID: " + std::to_string(result.error_code);
+}
+}  // namespace
 
 Client::Client(const std::string & controller_ip, int client_port)
 {
@@ -62,7 +73,8 @@ Client::~Client()
     {
       std::shared_ptr<CancelOperation> cancel;
       RequestRsiCancelHelper(cancel);
-      cancel_finished_cv_.wait_for(lock, kCancelTimeout, [&cancel] { return cancel->finished; });
+      cancel_finished_cv_.wait_for(
+        lock, kCancelTimeout, [&cancel] { return cancel->result.has_value(); });
     }
   }
   catch (const std::bad_alloc &)
@@ -190,14 +202,13 @@ Status Client::CancelRSI()
   }
 
   if (!cancel_finished_cv_.wait_for(
-        lock, kCancelTimeout, [&operation] { return operation->finished; }))
+        lock, kCancelTimeout, [&operation] { return operation->result.has_value(); }))
   {
     return {ReturnCode::TIMEOUT, "RSI program cancel timed out"};
   }
-  if (!operation->succeeded)
+  if (operation->result->block_state != BLOCKSTATE::DONE)
   {
-    const auto message =
-      "RSI program cancel failed with error ID: " + std::to_string(operation->error_code);
+    const auto message = CancelFailureMessage(*operation->result);
     return {ReturnCode::ERROR, message.c_str()};
   }
   return {ReturnCode::OK, "RSI program cancelled"};
@@ -277,10 +288,8 @@ std::optional<BLOCKRESULT> Client::AdvanceCancellation(Cancelling & cancelling)
   }
 
   auto cancel = cancelling.operation;
-  cancel->finished = true;
-  cancel->succeeded = result.block_state == BLOCKSTATE::DONE;
-  cancel->error_code = result.error_code;
-  if (cancel->succeeded)
+  cancel->result = result;
+  if (result.block_state == BLOCKSTATE::DONE)
   {
     operation_ = Idle{std::move(cancel)};
   }
@@ -446,8 +455,11 @@ void Client::StartKeepAliveThread()
 
           mxa_wrapper_.setmxAInput(write_buffer_);
         }
-        // Send command
-        udp_publisher_->Send(write_buffer_, kMXABufferSize);
+        else
+        {
+          status_dispatched = false;
+        }
+        SendTelegram();
 
         // Count ticks until needed
         if (tick <= kInitTimeoutTicks + 1)
@@ -477,7 +489,7 @@ bool Client::ReceiveTelegram(int tick, bool connected)
   {
     // Ignore timeouts during the first ticks, when they are expected.
     reset_before_start_ = true;
-    if (event_handler_extension_)
+    if (connected_notification_sent_.exchange(false) && event_handler_extension_)
     {
       event_handler_extension_->OnDisconnected();
     }
@@ -485,6 +497,15 @@ bool Client::ReceiveTelegram(int tick, bool connected)
     return false;
   }
   return connected;
+}
+
+void Client::SendTelegram()
+{
+  using Publisher = os::core::udp::communication::Publisher;
+  if (udp_publisher_->Send(write_buffer_, kMXABufferSize) == Publisher::ErrorCode::kSuccess)
+  {
+    last_sent_move_enable_ = mxa_wrapper_.moveEnableSent();
+  }
 }
 
 void Client::ProcessMxaCycle(mxAWrapper::VersionResult & version_result)
@@ -608,7 +629,7 @@ void Client::DispatchStatusUpdate(StatusUpdate & previous_status, bool & status_
   status_update.brake_test_requested_ = mxa_wrapper_.brakeTestRequested();
   status_update.brake_test_warning_ = mxa_wrapper_.brakeTestWarning();
   status_update.stop_message_active_ = mxa_wrapper_.stopMessageActive();
-  status_update.move_enable_sent_ = mxa_wrapper_.moveEnableSent();
+  status_update.move_enable_sent_ = last_sent_move_enable_;
   if (!status_dispatched || status_update != previous_status)
   {
     status_update_handler_->OnStatusUpdateReceived(status_update);
@@ -657,16 +678,14 @@ void Client::AdvanceOperation()
   if (update.cancel_result)
   {
     cancel_finished_cv_.notify_all();
+    if (update.cancel_result->block_state != BLOCKSTATE::DONE)
+    {
+      event_handler_->OnError(CancelFailureMessage(*update.cancel_result));
+    }
   }
-  if (update.cancel_result && update.cancel_result->block_state == BLOCKSTATE::ERROR)
+  if (update.startup_error)
   {
-    event_handler_->OnError(
-      "RSI program cancel failed with error ID: " +
-      std::to_string(update.cancel_result->error_code));
-  }
-  if (update.dispatcher_timed_out)
-  {
-    event_handler_->OnError("MXA startup timed out waiting for the old dispatcher to stop");
+    event_handler_->OnError(update.startup_error);
   }
   if (update.sampling_started)
   {
@@ -693,10 +712,15 @@ Client::OperationUpdate Client::AdvanceStartupOperation(DispatcherStartup & star
     FinishBrakeTest({BrakeTestState::ERROR, result.error_code});
     return update;
   }
-  if (result.block_state == BLOCKSTATE::ERROR && result.error_code == kDispatcherStillActiveError)
+  if (
+    result.block_state == BLOCKSTATE::ERROR &&
+    (result.error_code == kDispatcherStillActiveError ||
+     result.error_code == kCommandSlotOccupiedError))
   {
     operation_ = RecoveryRequired{};
-    update.dispatcher_timed_out = true;
+    update.startup_error = result.error_code == kCommandSlotOccupiedError
+                             ? "MXA startup timed out waiting for the command slot to clear"
+                             : "MXA startup timed out waiting for the old dispatcher to stop";
     return update;
   }
 
@@ -826,17 +850,18 @@ BLOCKRESULT Client::ResetProgramBeforeStart(DispatcherStartup & startup)
 
   if (startup.phase == Phase::WAITING_FOR_DISPATCHER)
   {
-    // startMxAServer takes a running dispatcher as started, so wait until the cancelled one is gone
+    // Wait for the old dispatcher to stop and for the controller to release its command slot.
     const bool server_active = mxa_wrapper_.isServerActive();
-    startup.pre_start_cycles += server_active ? 1 : 0;
-    if (server_active && startup.pre_start_cycles < kDispatcherFreeTimeoutCycles)
+    const bool command_pending = mxa_wrapper_.commandSlotOccupied();
+    if ((server_active || command_pending) &&
+        ++startup.pre_start_cycles < kDispatcherFreeTimeoutCycles)
     {
       return {};
     }
-    if (server_active)
+    if (server_active || command_pending)
     {
       reset_before_start_ = true;
-      return BLOCKRESULT(kDispatcherStillActiveError);
+      return BLOCKRESULT(command_pending ? kCommandSlotOccupiedError : kDispatcherStillActiveError);
     }
     startup.stop_message_cycles = 0;
     startup.phase = Phase::STARTING;
