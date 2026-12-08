@@ -262,9 +262,9 @@ TEST(MxaRsiSession, ExpiredPreparationPreservesInitialPositions)
 {
   struct TestRobot : kuka::external::control::kss::rsi::Robot
   {
-    using Robot::Robot;
     using Robot::control_signal_;
     using Robot::initial_motion_state_;
+    using Robot::Robot;
   };
   using namespace kuka::external::control::kss;
   Configuration config;
@@ -709,7 +709,8 @@ TEST_F(MxaRsiStart, SentMoveEnableIsTheTelegramBitNotTheInput)
 {
   using os::core::udp::communication::Publisher;
   using os::core::udp::communication::SocketAddress;
-  const auto local_publisher = [] {
+  const auto local_publisher = []
+  {
     return std::make_unique<Publisher>(
       SocketAddress("127.0.0.1", GetEphemeralUdpPort()), SocketAddress(), false);
   };

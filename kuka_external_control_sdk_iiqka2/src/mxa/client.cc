@@ -713,9 +713,8 @@ Client::OperationUpdate Client::AdvanceStartupOperation(DispatcherStartup & star
     return update;
   }
   if (
-    result.block_state == BLOCKSTATE::ERROR &&
-    (result.error_code == kDispatcherStillActiveError ||
-     result.error_code == kCommandSlotOccupiedError))
+    result.block_state == BLOCKSTATE::ERROR && (result.error_code == kDispatcherStillActiveError ||
+                                                result.error_code == kCommandSlotOccupiedError))
   {
     operation_ = RecoveryRequired{};
     update.startup_error = result.error_code == kCommandSlotOccupiedError
@@ -853,8 +852,9 @@ BLOCKRESULT Client::ResetProgramBeforeStart(DispatcherStartup & startup)
     // Wait for the old dispatcher to stop and for the controller to release its command slot.
     const bool server_active = mxa_wrapper_.isServerActive();
     const bool command_pending = mxa_wrapper_.commandSlotOccupied();
-    if ((server_active || command_pending) &&
-        ++startup.pre_start_cycles < kDispatcherFreeTimeoutCycles)
+    if (
+      (server_active || command_pending) &&
+      ++startup.pre_start_cycles < kDispatcherFreeTimeoutCycles)
     {
       return {};
     }
