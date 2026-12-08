@@ -83,8 +83,10 @@ tracked separately; a receive timeout arms the program reset before the next
 dispatcher start. Status dispatch remains before output-buffer generation.
 
 `CancelRsiProgram()` waits up to one second, returning `TIMEOUT` if cancellation
-has not finished or `ERROR` if the controller rejects it. A new start is rejected
-while cancellation is in progress. For non-blocking use, call
+has not finished or `ERROR` if the controller rejects it. The keep-alive thread
+also expires the operation after one second, even when the link is down. A new
+start is rejected while cancellation is pending or recovery is required.
+For non-blocking use, call
 `RequestRsiProgramCancel()` and poll `IsRsiProgramCancelled()`; a terminal cancel
 error is reported through the event handler and leaves the query false. After
 handling the controller error, retry with `CancelRsiProgram()` and wait for `OK`
@@ -94,8 +96,10 @@ A new operation clears the cancellation poll result without changing the result
 seen by callers already waiting on that cancellation.
 
 An mxA status handler can override `OnTelegramReceived()` to observe every
-received telegram; this callback runs on the keep-alive thread and must not
-block or throw.
+valid-length telegram; this callback runs on the keep-alive thread and must not
+block or throw. Invalid-length datagrams do not refresh the link or status.
+Drive on/off requests are applied on the next valid keep-alive cycle; if both
+are requested before that cycle, the latest request wins.
 
 A failed cancellation does not resume the interrupted dispatcher startup. If
 dispatcher startup fails during a brake test, the client reports the startup

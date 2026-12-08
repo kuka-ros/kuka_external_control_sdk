@@ -136,6 +136,7 @@ private:
   {
     std::shared_ptr<CancelOperation> operation;
     int hold_cycles;
+    std::chrono::steady_clock::time_point deadline;
   };
   // A distinct variant alternative for operations that failed and require explicit recovery.
   struct RecoveryRequired
@@ -158,6 +159,7 @@ private:
 
   bool ReceiveTelegram(int tick, bool connected);
   void SendTelegram();
+  void ApplyDriveRequest();
 
   void ProcessMxaCycle(mxAWrapper::VersionResult & version_result);
 
@@ -165,7 +167,7 @@ private:
 
   void DispatchStatusUpdate(StatusUpdate & previous_status, bool & status_dispatched);
 
-  void AdvanceOperation();
+  void AdvanceOperation(bool connected = true);
 
   // These state transitions require state_mutex_.
   OperationUpdate AdvanceStartupOperation(DispatcherStartup & startup);
@@ -174,7 +176,7 @@ private:
   void AbandonDispatcherStartup();
   OperationUpdate AdvanceRsiProgram(RsiProgram & program);
   void AdvanceBrakeTest(BrakeTesting & test);
-  std::optional<BLOCKRESULT> AdvanceCancellation(Cancelling & cancelling);
+  std::optional<BLOCKRESULT> AdvanceCancellation(Cancelling & cancelling, bool connected);
   void FinishBrakeTest(BrakeTestStatus status);
   void BeginRsiCancel(int hold_cycles);
   Status RequestRsiCancelHelper(std::shared_ptr<CancelOperation> & operation);
@@ -215,6 +217,13 @@ private:
   PLCIEC::BYTE write_buffer_[kMXABufferSize];
 
   mxAWrapper mxa_wrapper_;
+  enum class DriveRequest
+  {
+    NONE,
+    ON,
+    OFF
+  };
+  std::atomic<DriveRequest> drive_request_{DriveRequest::NONE};
 
   // A $CORRECTION stop is cleared only by a program reset, so the dispatcher
   // start cancels the program first after a new or a lost link
@@ -237,8 +246,7 @@ private:
   // Let the RSI program end before the interpreter is stopped, about 50 ms
   static constexpr int kRsiCancelHoldCycles = 12;
   std::condition_variable cancel_finished_cv_;
-  // Upper bound on the destructor's cancel wait, so a down mxA link cannot
-  // block destruction forever
+  // Bounds both the cancellation operation and the wait by blocking callers.
   static constexpr std::chrono::milliseconds kCancelTimeout{1000};
 
   std::unique_ptr<IEventHandlerExtension> event_handler_extension_;

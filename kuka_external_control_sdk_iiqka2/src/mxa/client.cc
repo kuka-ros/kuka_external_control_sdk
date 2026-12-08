@@ -30,8 +30,14 @@ namespace kuka::external::control::kss::mxa
 {
 namespace
 {
+constexpr int kCancellationTimeoutError = -3;
+
 std::string CancelFailureMessage(const BLOCKRESULT & result)
 {
+  if (result.block_state == BLOCKSTATE::ERROR && result.error_code == kCancellationTimeoutError)
+  {
+    return "RSI program cancel timed out";
+  }
   if (result.block_state == BLOCKSTATE::ABORTED)
   {
     return "Controller aborted RSI program cancellation";
@@ -209,7 +215,11 @@ Status Client::CancelRSI()
   if (operation->result->block_state != BLOCKSTATE::DONE)
   {
     const auto message = CancelFailureMessage(*operation->result);
-    return {ReturnCode::ERROR, message.c_str()};
+    const auto code = operation->result->block_state == BLOCKSTATE::ERROR &&
+                          operation->result->error_code == kCancellationTimeoutError
+                        ? ReturnCode::TIMEOUT
+                        : ReturnCode::ERROR;
+    return {code, message.c_str()};
   }
   return {ReturnCode::OK, "RSI program cancelled"};
 }
@@ -247,7 +257,8 @@ void Client::BeginRsiCancel(int hold_cycles)
 {
   auto cancel = std::make_shared<CancelOperation>();
   AbandonDispatcherStartup();
-  operation_.emplace<Cancelling>(Cancelling{std::move(cancel), hold_cycles});
+  operation_.emplace<Cancelling>(
+    Cancelling{std::move(cancel), hold_cycles, std::chrono::steady_clock::now() + kCancelTimeout});
 }
 
 void Client::AbandonDispatcherStartup()
@@ -271,17 +282,31 @@ bool Client::IsRsiCancelled() const
   return idle && idle->completed_cancel;
 }
 
-std::optional<BLOCKRESULT> Client::AdvanceCancellation(Cancelling & cancelling)
+std::optional<BLOCKRESULT> Client::AdvanceCancellation(Cancelling & cancelling, bool connected)
 {
-  if (cancelling.hold_cycles > 0)
+  BLOCKRESULT result;
+  if (std::chrono::steady_clock::now() >= cancelling.deadline)
   {
-    --cancelling.hold_cycles;
-    return std::nullopt;
+    mxa_wrapper_.stopCancel();
+    reset_before_start_ = true;
+    result = BLOCKRESULT(kCancellationTimeoutError);
+  }
+  else
+  {
+    if (!connected)
+    {
+      return std::nullopt;
+    }
+    if (cancelling.hold_cycles > 0)
+    {
+      --cancelling.hold_cycles;
+      return std::nullopt;
+    }
+    // The controller can cancel only after the RSI program has stopped.
+    mxa_wrapper_.moveDisable();
+    result = mxa_wrapper_.cancelProgram();
   }
 
-  // The controller can cancel only after the RSI program has stopped.
-  mxa_wrapper_.moveDisable();
-  const auto result = mxa_wrapper_.cancelProgram();
   if (result.block_state == BLOCKSTATE::ACTIVE)
   {
     return std::nullopt;
@@ -318,9 +343,24 @@ bool Client::BrakeTestActive() const
          (startup && startup->owner == DispatcherStartup::Owner::BRAKE_TEST);
 }
 
-void Client::TurnOnDrives() { mxa_wrapper_.drivesOn(); }
+void Client::TurnOnDrives() { drive_request_ = DriveRequest::ON; }
 
-void Client::TurnOffDrives() { mxa_wrapper_.drivesOff(); }
+void Client::TurnOffDrives() { drive_request_ = DriveRequest::OFF; }
+
+void Client::ApplyDriveRequest()
+{
+  switch (drive_request_.exchange(DriveRequest::NONE))
+  {
+    case DriveRequest::ON:
+      mxa_wrapper_.drivesOn();
+      break;
+    case DriveRequest::OFF:
+      mxa_wrapper_.drivesOff();
+      break;
+    case DriveRequest::NONE:
+      break;
+  }
+}
 
 Status Client::RequestBrakeTest()
 {
@@ -442,6 +482,7 @@ void Client::StartKeepAliveThread()
         if (connected)
         {
           mxa_wrapper_.getmxAOutput(read_buffer_);
+          ApplyDriveRequest();
           ProcessMxaCycle(version_result);
 
           // Reset initial error messages
@@ -458,6 +499,7 @@ void Client::StartKeepAliveThread()
         else
         {
           status_dispatched = false;
+          AdvanceOperation(false);
         }
         SendTelegram();
 
@@ -472,18 +514,26 @@ void Client::StartKeepAliveThread()
 
 bool Client::ReceiveTelegram(int tick, bool connected)
 {
-  if (
-    udp_subscriber_->WaitForAndReceive(kUDPTimeoutMs) ==
-    os::core::udp::communication::Subscriber::ErrorCode::kSuccess)
+  using Clock = std::chrono::steady_clock;
+  using Subscriber = os::core::udp::communication::Subscriber;
+  const auto deadline = Clock::now() + kUDPTimeoutMs;
+  auto remaining = std::chrono::duration_cast<std::chrono::microseconds>(kUDPTimeoutMs);
+  bool discarded_invalid = false;
+  while (remaining.count() > 0 &&
+         udp_subscriber_->WaitForAndReceive(remaining) == Subscriber::ErrorCode::kSuccess)
   {
-    std::memcpy(
-      read_buffer_, udp_subscriber_->GetMessage().first, udp_subscriber_->GetMessage().second);
-
-    if (status_update_handler_ != nullptr)
+    const auto [data, size] = udp_subscriber_->GetMessage();
+    if (size == sizeof(read_buffer_))
     {
-      status_update_handler_->OnTelegramReceived();
+      std::memcpy(read_buffer_, data, sizeof(read_buffer_));
+      if (status_update_handler_ != nullptr)
+      {
+        status_update_handler_->OnTelegramReceived();
+      }
+      return true;
     }
-    return true;
+    discarded_invalid = true;
+    remaining = std::chrono::duration_cast<std::chrono::microseconds>(deadline - Clock::now());
   }
   if (tick > kInitTimeoutTicks && connected)
   {
@@ -493,10 +543,10 @@ bool Client::ReceiveTelegram(int tick, bool connected)
     {
       event_handler_extension_->OnDisconnected();
     }
-    event_handler_->OnError("Keep-alive thread: UDP subscriber receive timed out");
+    event_handler_->OnError("Keep-alive thread: timed out waiting for a valid mxA telegram");
     return false;
   }
-  return connected;
+  return connected && !discarded_invalid;
 }
 
 void Client::SendTelegram()
@@ -638,12 +688,12 @@ void Client::DispatchStatusUpdate(StatusUpdate & previous_status, bool & status_
   }
 }
 
-void Client::AdvanceOperation()
+void Client::AdvanceOperation(bool connected)
 {
   OperationUpdate update;
   {
     std::lock_guard<std::mutex> lock(state_mutex_);
-    if (abandon_dispatcher_start_)
+    if (connected && abandon_dispatcher_start_)
     {
       mxa_wrapper_.stopAutoStart();
       mxa_wrapper_.stopCancel();
@@ -651,11 +701,19 @@ void Client::AdvanceOperation()
     }
 
     update = std::visit(
-      [this](auto & state) -> OperationUpdate
+      [this, connected](auto & state) -> OperationUpdate
       {
         using State = std::decay_t<decltype(state)>;
         OperationUpdate result;
-        if constexpr (std::is_same_v<State, DispatcherStartup>)
+        if constexpr (std::is_same_v<State, Cancelling>)
+        {
+          result.cancel_result = AdvanceCancellation(state, connected);
+        }
+        else if (!connected)
+        {
+          return result;
+        }
+        else if constexpr (std::is_same_v<State, DispatcherStartup>)
         {
           return AdvanceStartupOperation(state);
         }
@@ -666,10 +724,6 @@ void Client::AdvanceOperation()
         else if constexpr (std::is_same_v<State, BrakeTesting>)
         {
           AdvanceBrakeTest(state);
-        }
-        else if constexpr (std::is_same_v<State, Cancelling>)
-        {
-          result.cancel_result = AdvanceCancellation(state);
         }
         return result;
       },
