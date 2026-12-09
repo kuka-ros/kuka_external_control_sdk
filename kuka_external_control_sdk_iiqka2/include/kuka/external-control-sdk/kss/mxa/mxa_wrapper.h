@@ -187,6 +187,11 @@ public:
     mxa_tech_function_s_.OnCycle();
   }
 
+  bool cancelCommandPending() const
+  {
+    return mxa_tech_function_s_.EXECUTECMD && mxa_tech_function_s_.ORDERID != 0;
+  }
+
   bool commandSlotOccupied() const
   {
     const auto & command = KRC_AXISGROUPREFARR[DEFAULT_AXISGROUP_ID].COMMAND;

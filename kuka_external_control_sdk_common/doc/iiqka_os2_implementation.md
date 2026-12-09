@@ -94,6 +94,10 @@ before requesting new work. For non-blocking recovery, retry with
 `RequestRsiProgramCancel()` and wait for `IsRsiProgramCancelled()` to return true.
 A new operation clears the cancellation poll result without changing the result
 seen by callers already waiting on that cancellation.
+If a cancel times out after its order has been created, the client retains
+ownership of that order. Retrying cancellation resumes the same order, and
+`ResetRSI()` does not discard it while it awaits acknowledgment or command-slot
+release.
 
 An mxA status handler can override `OnTelegramReceived()` to observe every
 valid-length telegram; this callback runs on the keep-alive thread and must not
@@ -106,6 +110,9 @@ dispatcher startup fails during a brake test, the client reports the startup
 error and runs brake-test cleanup: it disables motion, requests drives off,
 and schedules program cancellation. Dispatcher startup is not retried
 automatically after this error; submit a new request after cleanup.
+If the dispatcher becomes inactive while a brake test is preparing, the client
+waits up to 125 connected keep-alive cycles. If it remains inactive, the brake
+test finishes with `ERROR` code `-4` and runs the same cleanup.
 
 If you wish to look into the implementation, you may want to start with [`robot_interface.h`](../../kuka_external_control_sdk_iiqka2/include/kuka/external-control-sdk/kss/eki/robot_interface.h).
 

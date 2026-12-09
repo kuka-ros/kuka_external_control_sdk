@@ -64,8 +64,8 @@ public:
   // True once the requested cancel is done and the client is reset
   bool IsRsiCancelled() const;
 
-  // Clear the local RSI state or acknowledge a recovery error. Does not interrupt a brake test
-  // or a cancellation that is still in progress.
+  // Clear the local RSI state or acknowledge a recovery error. Does not interrupt a brake test,
+  // a cancellation that is in progress, or recovery of an unacknowledged cancel order.
   void ResetRSI();
 
   // Turn on drives
@@ -131,6 +131,7 @@ private:
   struct BrakeTesting
   {
     BrakeTestStatus status{BrakeTestState::PREPARING, 0};
+    int inactive_dispatcher_cycles = 0;
   };
   struct Cancelling
   {
@@ -141,6 +142,7 @@ private:
   // A distinct variant alternative for operations that failed and require explicit recovery.
   struct RecoveryRequired
   {
+    bool cancel_order_pending = false;
   };
   using Operation =
     std::variant<Idle, DispatcherStartup, RsiProgram, BrakeTesting, Cancelling, RecoveryRequired>;
@@ -238,6 +240,7 @@ private:
   static constexpr int kDispatcherFreeTimeoutCycles = 125;
   static constexpr int kDispatcherStillActiveError = -1;
   static constexpr int kCommandSlotOccupiedError = -2;
+  static constexpr int kBrakeTestDispatcherInactiveError = -4;
   // Above a healthy confirm; a needless reset still fits the driver's first-read bound
   static constexpr int kStopMessageConfirmCycles = 125;
   std::atomic<bool> connected_notification_sent_{false};

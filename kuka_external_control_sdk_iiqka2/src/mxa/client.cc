@@ -248,7 +248,8 @@ Status Client::RequestRsiCancelHelper(std::shared_ptr<CancelOperation> & operati
     return {ReturnCode::OK, "RSI program cancel already requested"};
   }
 
-  BeginRsiCancel(kRsiCancelHoldCycles);
+  const auto * recovery = std::get_if<RecoveryRequired>(&operation_);
+  BeginRsiCancel(recovery && recovery->cancel_order_pending ? 0 : kRsiCancelHoldCycles);
   operation = std::get<Cancelling>(operation_).operation;
   return {ReturnCode::OK, "RSI program cancel requested"};
 }
@@ -285,9 +286,14 @@ bool Client::IsRsiCancelled() const
 std::optional<BLOCKRESULT> Client::AdvanceCancellation(Cancelling & cancelling, bool connected)
 {
   BLOCKRESULT result;
+  bool cancel_order_pending = false;
   if (std::chrono::steady_clock::now() >= cancelling.deadline)
   {
-    mxa_wrapper_.stopCancel();
+    cancel_order_pending = mxa_wrapper_.cancelCommandPending();
+    if (!cancel_order_pending)
+    {
+      mxa_wrapper_.stopCancel();
+    }
     reset_before_start_ = true;
     result = BLOCKRESULT(kCancellationTimeoutError);
   }
@@ -320,7 +326,7 @@ std::optional<BLOCKRESULT> Client::AdvanceCancellation(Cancelling & cancelling, 
   }
   else
   {
-    operation_ = RecoveryRequired{};
+    operation_ = RecoveryRequired{cancel_order_pending};
   }
   return result;
 }
@@ -329,6 +335,11 @@ void Client::ResetRSI()
 {
   std::lock_guard<std::mutex> lock(state_mutex_);
   if (BrakeTestActive() || std::holds_alternative<Cancelling>(operation_))
+  {
+    return;
+  }
+  if (const auto * recovery = std::get_if<RecoveryRequired>(&operation_);
+      recovery && recovery->cancel_order_pending)
   {
     return;
   }
@@ -623,8 +634,13 @@ void Client::AdvanceBrakeTest(BrakeTesting & test)
   {
     if (!mxa_wrapper_.isServerActive())
     {
+      if (++test.inactive_dispatcher_cycles >= kDispatcherFreeTimeoutCycles)
+      {
+        FinishBrakeTest({BrakeTestState::ERROR, kBrakeTestDispatcherInactiveError});
+      }
       return;
     }
+    test.inactive_dispatcher_cycles = 0;
     const auto result = mxa_wrapper_.prepareBrakeTest();
     if (result.block_state == BLOCKSTATE::ERROR)
     {

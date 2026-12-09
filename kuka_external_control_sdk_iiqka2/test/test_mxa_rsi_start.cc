@@ -534,6 +534,26 @@ TEST_F(MxaRsiStart, CancelIsRejectedWithoutDiscardingBrakeTestStartup)
   EXPECT_EQ(client_.GetBrakeTestStatus().state, BrakeTestState::PREPARING);
 }
 
+TEST_F(MxaRsiStart, BrakeTestPreparationTimesOutWhenDispatcherStaysInactive)
+{
+  auto & group = KRC_AXISGROUPREFARR[kAxisGroup];
+  group.AUTEXTSTATE.PRO_ACT = false;
+  client_.mxa_wrapper_.mxa_aut_ext_.OnCycle();
+  client_.operation_ = Client::BrakeTesting{};
+
+  Cycles(Client::kDispatcherFreeTimeoutCycles - 1);
+  EXPECT_EQ(client_.GetBrakeTestStatus().state, BrakeTestState::PREPARING);
+
+  Cycle();
+
+  const auto status = client_.GetBrakeTestStatus();
+  EXPECT_EQ(status.state, BrakeTestState::ERROR);
+  EXPECT_EQ(status.error_code, Client::kBrakeTestDispatcherInactiveError);
+  EXPECT_TRUE(CancelPending());
+  EXPECT_FALSE(group.AUTEXTCONTROL.MOVE_ENABLE);
+  EXPECT_FALSE(group.AUTEXTCONTROL.DRIVESON);
+}
+
 TEST_F(MxaRsiStart, DispatcherStartupErrorFinishesPendingBrakeTest)
 {
   auto & group = KRC_AXISGROUPREFARR[kAxisGroup];
@@ -691,13 +711,15 @@ TEST(MxaClientCancellation, BlockingCancelTimesOutWhenLinkIsDown)
     kuka::external::control::ReturnCode::ERROR);
 }
 
-TEST_F(MxaRsiStart, UnacknowledgedCancelExpiresAndAllowsANewRequest)
+TEST_F(MxaRsiStart, TimedOutCancelRetryKeepsThePublishedOrder)
 {
   using kuka::external::control::ReturnCode;
+  auto & group = KRC_AXISGROUPREFARR[kAxisGroup];
   acknowledge_commands_ = false;
   ASSERT_EQ(client_.RequestRsiCancel().return_code, ReturnCode::OK);
   Cycles(Client::kRsiCancelHoldCycles + 2);
   ASSERT_EQ(cancels_.size(), 1u);
+  const auto published_order = cancels_.front();
   auto & pending = std::get<Client::Cancelling>(client_.operation_);
   const auto expired_request = pending.operation;
   pending.deadline = std::chrono::steady_clock::now();
@@ -705,12 +727,67 @@ TEST_F(MxaRsiStart, UnacknowledgedCancelExpiresAndAllowsANewRequest)
   client_.AdvanceOperation(false);
   ASSERT_TRUE(std::holds_alternative<Client::RecoveryRequired>(client_.operation_));
   EXPECT_FALSE(client_.IsRsiCancelled());
-  EXPECT_FALSE(client_.mxa_wrapper_.mxa_tech_function_s_.EXECUTECMD);
+  EXPECT_TRUE(client_.mxa_wrapper_.mxa_tech_function_s_.EXECUTECMD);
+  EXPECT_EQ(client_.mxa_wrapper_.mxa_tech_function_s_.ORDERID, published_order);
+  EXPECT_EQ(group.COMMAND.ORDERID, published_order);
   ASSERT_EQ(handler_->errors.size(), 1u);
   EXPECT_NE(handler_->errors.front().find("timed out"), std::string::npos);
 
+  client_.ResetRSI();
+  EXPECT_TRUE(std::holds_alternative<Client::RecoveryRequired>(client_.operation_));
   ASSERT_EQ(client_.RequestRsiCancel().return_code, ReturnCode::OK);
   EXPECT_NE(std::get<Client::Cancelling>(client_.operation_).operation, expired_request);
+  EXPECT_EQ(std::get<Client::Cancelling>(client_.operation_).hold_cycles, 0);
+  EXPECT_TRUE(std::holds_alternative<Client::Cancelling>(client_.operation_));
+
+  Cycles(5);
+  EXPECT_EQ(cancels_.size(), 1u);
+  EXPECT_EQ(group.COMMAND.ORDERID, published_order);
+
+  group.CMDSTATE.ORDERIDRET = published_order;
+  group.CMDSTATE.CMDIDRET = kTechFunctionCmdId;
+  Cycle();
+  EXPECT_TRUE(client_.IsRsiCancelled());
+  EXPECT_FALSE(client_.mxa_wrapper_.mxa_tech_function_s_.EXECUTECMD);
+}
+
+TEST_F(MxaRsiStart, TimedOutUnpublishedCancelRetriesAfterSlotRelease)
+{
+  using kuka::external::control::ReturnCode;
+  auto & group = KRC_AXISGROUPREFARR[kAxisGroup];
+  constexpr int kExistingOrder = 99;
+  acknowledge_commands_ = false;
+  group.COMMAND.ORDERID = kExistingOrder;
+  group.COMMAND.COMMANDID = kTechFunctionCmdId;
+  last_seen_order_ = kExistingOrder;
+
+  ASSERT_EQ(client_.RequestRsiCancel().return_code, ReturnCode::OK);
+  Cycles(Client::kRsiCancelHoldCycles + 2);
+  ASSERT_TRUE(client_.mxa_wrapper_.cancelCommandPending());
+  const auto unpublished_order = client_.mxa_wrapper_.mxa_tech_function_s_.ORDERID;
+  ASSERT_NE(unpublished_order, 0);
+  EXPECT_EQ(group.COMMAND.ORDERID, kExistingOrder);
+  EXPECT_TRUE(cancels_.empty());
+
+  std::get<Client::Cancelling>(client_.operation_).deadline = std::chrono::steady_clock::now();
+  client_.AdvanceOperation(false);
+  ASSERT_TRUE(std::holds_alternative<Client::RecoveryRequired>(client_.operation_));
+  EXPECT_TRUE(std::get<Client::RecoveryRequired>(client_.operation_).cancel_order_pending);
+
+  ASSERT_EQ(client_.RequestRsiCancel().return_code, ReturnCode::OK);
+  EXPECT_EQ(std::get<Client::Cancelling>(client_.operation_).hold_cycles, 0);
+  group.COMMAND.ORDERID = 0;
+  group.COMMAND.COMMANDID = 0;
+  Cycle();
+
+  ASSERT_EQ(cancels_.size(), 1u);
+  EXPECT_EQ(cancels_.front(), unpublished_order);
+  EXPECT_EQ(group.COMMAND.ORDERID, unpublished_order);
+
+  group.CMDSTATE.ORDERIDRET = unpublished_order;
+  group.CMDSTATE.CMDIDRET = kTechFunctionCmdId;
+  Cycle();
+  EXPECT_TRUE(client_.IsRsiCancelled());
 }
 
 TEST_F(MxaRsiStart, KeepAliveAppliesTheLatestDriveRequest)

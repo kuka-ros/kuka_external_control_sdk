@@ -44,7 +44,10 @@ class IEventHandlerExtension
 public:
   virtual ~IEventHandlerExtension() = default;
   virtual void OnConnected(const InitializationData & init_data) = 0;
-  virtual void OnDisconnected() {}
+  virtual void OnDisconnected()
+  {
+    // Disconnect notifications are optional; handlers may only need connection events.
+  }
 };
 
 }  // namespace kuka::external::control::kss
