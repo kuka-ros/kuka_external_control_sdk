@@ -10,9 +10,10 @@ DEF rsi_joint_impedance()
     ;ENDFOLD (BASISTECH INI)
   ;ENDFOLD (INI)
 
-  IF gAxisImpParamsValid THEN
-    SET_AXIS_IMPEDANCE_CTRL(gAxisImpParams)
+  IF NOT gAxisImpParamsValid THEN
+    RETURN
   ENDIF
+  SET_AXIS_IMPEDANCE_CTRL(gAxisImpParams)
 
   PTP $AXIS_ACT_MEAS
 

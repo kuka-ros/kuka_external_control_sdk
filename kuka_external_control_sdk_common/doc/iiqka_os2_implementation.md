@@ -45,6 +45,8 @@ However, there are methods that are only available for iiQKA.OS2 with EKI or mxA
 
 All other methods work as described in the generic `IRobot` interface description.
 
+With mxAutomation, apply per-axis stiffness and damping with `SetImpedance()` before starting joint impedance control. The controller rejects an impedance start without valid settings and clears those settings after a normal impedance session. Apply them again before restarting. The SDK rejects overlapping `SetImpedance()` requests.
+
 If you wish to look into the implementation, you may want to start with [`robot_interface.h`](../../kuka_external_control_sdk_iiqka2/include/kuka/external-control-sdk/kss/eki/robot_interface.h).
 
 ## Convenience Wrapper Class

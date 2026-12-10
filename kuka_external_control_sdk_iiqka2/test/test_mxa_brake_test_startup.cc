@@ -14,6 +14,8 @@
 
 #include <gtest/gtest.h>
 
+#include <future>
+
 #define private public
 #include "kuka/external-control-sdk/kss/mxa/client.h"
 #undef private
@@ -66,6 +68,44 @@ TEST_F(MxaClientSetup, ReportsSubscriberSocketFailure)
   EXPECT_EQ(status.return_code, ReturnCode::ERROR);
   EXPECT_STREQ(status.message, "UDP subscriber setup failed with code -1");
 }
+
+class MxaImpedanceRequest : public testing::TestWithParam<bool>
+{
+};
+
+TEST_P(MxaImpedanceRequest, RejectsOverlapUntilFirstCallerConsumesResult)
+{
+  const bool first_request_finished = GetParam();
+  Client client("127.0.0.1", 1);
+  client.set_impedance_requested_ = !first_request_finished;
+  client.set_impedance_finished_ = first_request_finished;
+  client.impedance_stiffness_ = {10.0f};
+
+  auto second_request =
+    std::async(std::launch::async, [&client] { return client.SetImpedance({20.0}, {0.5}); });
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (second_request.wait_for(std::chrono::milliseconds(1)) != std::future_status::ready)
+  {
+    std::lock_guard<std::mutex> lock(client.set_impedance_mutex_);
+    if (client.impedance_stiffness_.front() == 20.0f ||
+        std::chrono::steady_clock::now() >= deadline)
+    {
+      ADD_FAILURE() << "Overlapping request did not reject promptly";
+      client.set_impedance_requested_ = false;
+      client.set_impedance_finished_ = true;
+      client.set_impedance_ok_ = true;
+      client.set_impedance_finished_cv_.notify_one();
+      break;
+    }
+  }
+
+  const auto result = second_request.get();
+  EXPECT_EQ(result.return_code, ReturnCode::ERROR);
+  EXPECT_STREQ(result.message, "Another impedance request is in progress");
+  EXPECT_EQ(client.impedance_stiffness_, std::vector<float>{10.0f});
+}
+
+INSTANTIATE_TEST_SUITE_P(PendingOrCompleted, MxaImpedanceRequest, testing::Bool());
 
 TEST(MxaBrakeTestStartup, FailureIsLatchedAndCanBeResetAndRetried)
 {

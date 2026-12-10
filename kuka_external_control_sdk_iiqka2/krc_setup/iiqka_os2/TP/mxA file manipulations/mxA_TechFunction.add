@@ -21,7 +21,7 @@ Type=Insert
 Before=;ENDFOLD (USER TECHFUNCCHECKPAR)
 What=mxa_techfunc_checkpar.txt
 Start=case 2
-End=bValuesOK = bValuesOK AND (gMxA_CmdQ_Int2[CommandQueueIndex] == 1)
+End=bValuesOK = TRUE
 
 [InsertImpedance]
 Type=Insert

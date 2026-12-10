@@ -158,14 +158,19 @@ Status Client::SetImpedance(
 
   {
     std::unique_lock<std::mutex> impedance_lock(set_impedance_mutex_);
+    if (set_impedance_requested_ || set_impedance_finished_)
+    {
+      return {ReturnCode::ERROR, "Another impedance request is in progress"};
+    }
+
     impedance_stiffness_.assign(stiffness.begin(), stiffness.end());
     impedance_damping_.assign(damping.begin(), damping.end());
-    set_impedance_finished_ = false;
     set_impedance_ok_ = false;
     set_impedance_error_code_ = 0;
     set_impedance_requested_ = true;
 
     set_impedance_finished_cv_.wait(impedance_lock, [this] { return set_impedance_finished_; });
+    set_impedance_finished_ = false;
     if (set_impedance_ok_)
     {
       return {ReturnCode::OK, "Impedance set"};
