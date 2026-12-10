@@ -76,11 +76,12 @@ approximately 500 ms.
 The application must bound its wait for the first RSI packet; an unacknowledged
 or aborted start is not automatically retried.
 
-The mxA client advances one operation at a time: idle, dispatcher startup for
-RSI or a brake test, RSI operation, brake testing, cancellation, or recovery.
-Dispatcher startup belongs to the operation that requested it. Link health is
-tracked separately; a receive timeout arms the program reset before the next
-dispatcher start. Status dispatch remains before output-buffer generation.
+The mxA client advances one operation at a time: idle, impedance setup,
+dispatcher startup for RSI or a brake test, RSI operation, brake testing,
+cancellation, or recovery. RSI startup carries the requested control mode and
+cycle time into the RSI operation. Link health is tracked separately; a receive
+timeout arms the program reset before the next dispatcher start. Status dispatch
+remains before output-buffer generation.
 
 `CancelRsiProgram()` waits up to one second, returning `TIMEOUT` if cancellation
 has not finished or `ERROR` if the controller rejects it. The keep-alive thread
@@ -113,6 +114,21 @@ automatically after this error; submit a new request after cleanup.
 If the dispatcher becomes inactive while a brake test is preparing, the client
 waits up to 125 connected keep-alive cycles. If it remains inactive, the brake
 test finishes with `ERROR` code `-4` and runs the same cleanup.
+
+### mxA joint impedance control
+
+Apply per-axis stiffness and damping with `SetImpedance()` before starting joint
+impedance control at the 4 ms RSI cycle time. The controller rejects a start
+without valid settings and clears them after a normal impedance session. Apply
+them again before restarting.
+
+`SetImpedance()` requires a connected, idle client and waits up to two seconds
+for acknowledgement. Do not call it from a keep-alive callback. While setup is
+in progress, the client rejects another
+impedance request, RSI start or cancel, and brake-test requests. If the connection
+drops or acknowledgement times out, the SDK returns `TIMEOUT` and withdraws the
+pending command. A timeout does not confirm whether the controller applied a
+command that was already transmitted.
 
 If you wish to look into the implementation, you may want to start with [`robot_interface.h`](../../kuka_external_control_sdk_iiqka2/include/kuka/external-control-sdk/kss/eki/robot_interface.h).
 

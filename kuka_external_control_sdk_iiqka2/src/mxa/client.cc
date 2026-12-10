@@ -74,7 +74,8 @@ Client::~Client()
   {
     std::unique_lock<std::mutex> lock(state_mutex_);
     if (
-      !BrakeTestActive() && !std::holds_alternative<Idle>(operation_) &&
+      !BrakeTestActive() && !std::holds_alternative<ApplyingImpedance>(operation_) &&
+      !std::holds_alternative<Idle>(operation_) &&
       !std::holds_alternative<RecoveryRequired>(operation_))
     {
       std::shared_ptr<CancelOperation> cancel;
@@ -171,6 +172,10 @@ Status Client::StartRSI(ControlMode control_mode, CycleTime cycle_time)
   {
     return {ReturnCode::ERROR, "Cannot start RSI while a brake test is pending or running"};
   }
+  if (std::holds_alternative<ApplyingImpedance>(operation_))
+  {
+    return {ReturnCode::ERROR, "Cannot start RSI while impedance setup is in progress"};
+  }
   if (std::holds_alternative<Cancelling>(operation_))
   {
     return {ReturnCode::ERROR, "RSI program cancel still in progress"};
@@ -180,16 +185,17 @@ Status Client::StartRSI(ControlMode control_mode, CycleTime cycle_time)
     return {ReturnCode::ERROR, "MXA recovery required; retry cancellation or reset first"};
   }
 
-  control_mode_ = control_mode;
-  cycle_time_ = cycle_time;
+  const RsiSettings settings{control_mode, cycle_time};
+  last_rsi_settings_ = settings;
   if (auto * startup = std::get_if<DispatcherStartup>(&operation_))
   {
+    startup->rsi_settings = settings;
     startup->stop_message_cycles = 0;
     startup->stop_message_reset_used = false;
   }
   else
   {
-    operation_ = DispatcherStartup{DispatcherStartup::Owner::RSI};
+    operation_ = DispatcherStartup{settings};
   }
 
   return event_handler_set_
@@ -236,6 +242,10 @@ Status Client::RequestRsiCancelHelper(std::shared_ptr<CancelOperation> & operati
   if (BrakeTestActive())
   {
     return {ReturnCode::ERROR, "Cannot cancel RSI while a brake test is pending or running"};
+  }
+  if (std::holds_alternative<ApplyingImpedance>(operation_))
+  {
+    return {ReturnCode::ERROR, "Cannot cancel RSI while impedance setup is in progress"};
   }
   if (const auto * cancelling = std::get_if<Cancelling>(&operation_))
   {
@@ -331,10 +341,48 @@ std::optional<BLOCKRESULT> Client::AdvanceCancellation(Cancelling & cancelling, 
   return result;
 }
 
+Status Client::SetImpedance(
+  const std::vector<double> & stiffness, const std::vector<double> & damping)
+{
+  if (stiffness.size() != damping.size() || stiffness.empty() || stiffness.size() > 6)
+  {
+    return {ReturnCode::ERROR, "Stiffness and damping must have equal size (one to six axes)"};
+  }
+
+  std::unique_lock<std::mutex> lock(state_mutex_);
+  if (std::holds_alternative<ApplyingImpedance>(operation_))
+  {
+    return {ReturnCode::ERROR, "Another impedance request is in progress"};
+  }
+  if (!std::holds_alternative<Idle>(operation_))
+  {
+    return {ReturnCode::ERROR, "Cannot set impedance while the mxA client is not idle"};
+  }
+  if (!link_connected_ || stop_requested_)
+  {
+    return {ReturnCode::ERROR, "Cannot set impedance while mxA is disconnected"};
+  }
+
+  auto & request = operation_.emplace<ApplyingImpedance>(ApplyingImpedance{
+    {stiffness.begin(), stiffness.end()}, {damping.begin(), damping.end()}, std::nullopt});
+  // Keep the operation reserved until the caller consumes the result or the worker withdraws it.
+  if (!impedance_finished_cv_.wait_for(
+        lock, kImpedanceTimeout, [&request] { return request.result.has_value(); }))
+  {
+    request.withdrawn = true;
+    return {ReturnCode::TIMEOUT, "Timed out waiting for mxA impedance acknowledgement"};
+  }
+  const auto result = *request.result;
+  operation_ = Idle{};
+  return result;
+}
+
 void Client::ResetRSI()
 {
   std::lock_guard<std::mutex> lock(state_mutex_);
-  if (BrakeTestActive() || std::holds_alternative<Cancelling>(operation_))
+  if (
+    BrakeTestActive() || std::holds_alternative<ApplyingImpedance>(operation_) ||
+    std::holds_alternative<Cancelling>(operation_))
   {
     return;
   }
@@ -351,7 +399,7 @@ bool Client::BrakeTestActive() const
 {
   const auto * startup = std::get_if<DispatcherStartup>(&operation_);
   return std::holds_alternative<BrakeTesting>(operation_) ||
-         (startup && startup->owner == DispatcherStartup::Owner::BRAKE_TEST);
+         (startup && !startup->rsi_settings);
 }
 
 void Client::TurnOnDrives() { drive_request_ = DriveRequest::ON; }
@@ -376,6 +424,10 @@ void Client::ApplyDriveRequest()
 Status Client::RequestBrakeTest()
 {
   std::lock_guard<std::mutex> lock(state_mutex_);
+  if (std::holds_alternative<ApplyingImpedance>(operation_))
+  {
+    return {ReturnCode::ERROR, "Cannot request a brake test while impedance setup is in progress"};
+  }
   if (std::holds_alternative<Cancelling>(operation_))
   {
     return {ReturnCode::ERROR, "Cannot request a brake test while cancellation is pending"};
@@ -394,7 +446,7 @@ Status Client::RequestBrakeTest()
   }
 
   brake_test_result_ = {};
-  operation_ = DispatcherStartup{DispatcherStartup::Owner::BRAKE_TEST};
+  operation_ = DispatcherStartup{};
   return {ReturnCode::OK, "Brake test requested"};
 }
 
@@ -402,7 +454,7 @@ BrakeTestStatus Client::GetBrakeTestStatus() const
 {
   std::lock_guard<std::mutex> lock(state_mutex_);
   if (const auto * startup = std::get_if<DispatcherStartup>(&operation_);
-      startup && startup->owner == DispatcherStartup::Owner::BRAKE_TEST)
+      startup && !startup->rsi_settings)
   {
     return {startup->advanced ? BrakeTestState::PREPARING : BrakeTestState::REQUESTED, 0};
   }
@@ -475,6 +527,51 @@ std::optional<int> Client::CheckRosRuntimeVersion(mxAWrapper::VersionResult & ve
   return std::nullopt;
 }
 
+void Client::AdvanceImpedance(ApplyingImpedance & impedance, bool connected)
+{
+  if (!connected || impedance.withdrawn)
+  {
+    if (mxa_wrapper_.resetImpedanceCommand() && !connected)
+    {
+      // The disconnected path would otherwise resend the last buffered command.
+      mxa_wrapper_.setmxAInput(write_buffer_);
+    }
+    if (impedance.withdrawn)
+    {
+      operation_ = Idle{};
+      return;
+    }
+    if (!impedance.result)
+    {
+      impedance.result.emplace(ReturnCode::TIMEOUT, "Lost mxA connection while setting impedance");
+      impedance_finished_cv_.notify_one();
+    }
+    return;
+  }
+
+  if (impedance.result)
+  {
+    return;
+  }
+  const auto result = mxa_wrapper_.setImpedance(
+    impedance.stiffness.data(), impedance.damping.data(),
+    static_cast<int>(impedance.stiffness.size()));
+  if (result.block_state == BLOCKSTATE::DONE)
+  {
+    impedance.result.emplace(ReturnCode::OK, "Impedance set");
+  }
+  else if (result.block_state == BLOCKSTATE::ERROR)
+  {
+    const auto message =
+      "mxA impedance TechFunction 4 failed with ID: " + std::to_string(result.error_code);
+    impedance.result.emplace(ReturnCode::ERROR, message.c_str());
+  }
+  if (impedance.result)
+  {
+    impedance_finished_cv_.notify_one();
+  }
+}
+
 void Client::StartKeepAliveThread()
 {
   keep_alive_thread_ = std::thread(
@@ -520,6 +617,8 @@ void Client::StartKeepAliveThread()
           tick++;
         }
       }
+
+      AdvanceOperation(false);
     });
 }
 
@@ -682,8 +781,8 @@ void Client::DispatchStatusUpdate(StatusUpdate & previous_status, bool & status_
   StatusUpdate status_update{};
   {
     std::lock_guard<std::mutex> lock(state_mutex_);
-    status_update.control_mode_ = control_mode_;
-    status_update.cycle_time_ = cycle_time_;
+    status_update.control_mode_ = last_rsi_settings_.control_mode;
+    status_update.cycle_time_ = last_rsi_settings_.cycle_time;
   }
   status_update.drives_powered_ = mxa_wrapper_.drivesPowered();
   status_update.emergency_stop_ = mxa_wrapper_.emergencyStop();
@@ -709,6 +808,7 @@ void Client::AdvanceOperation(bool connected)
   OperationUpdate update;
   {
     std::lock_guard<std::mutex> lock(state_mutex_);
+    link_connected_ = connected;
     if (connected && abandon_dispatcher_start_)
     {
       mxa_wrapper_.stopAutoStart();
@@ -724,6 +824,10 @@ void Client::AdvanceOperation(bool connected)
         if constexpr (std::is_same_v<State, Cancelling>)
         {
           result.cancel_result = AdvanceCancellation(state, connected);
+        }
+        else if constexpr (std::is_same_v<State, ApplyingImpedance>)
+        {
+          AdvanceImpedance(state, connected);
         }
         else if (!connected)
         {
@@ -761,10 +865,9 @@ void Client::AdvanceOperation(bool connected)
   {
     event_handler_->OnSampling();
   }
-  if (update.rsi_error)
+  if (!update.rsi_error.empty())
   {
-    event_handler_->OnError(
-      "RSI program failed with error ID " + std::to_string(*update.rsi_error));
+    event_handler_->OnError(update.rsi_error);
   }
   else if (update.rsi_stopped)
   {
@@ -775,7 +878,8 @@ void Client::AdvanceOperation(bool connected)
 Client::OperationUpdate Client::AdvanceStartupOperation(DispatcherStartup & startup)
 {
   OperationUpdate update;
-  const bool brake_test = startup.owner == DispatcherStartup::Owner::BRAKE_TEST;
+  const auto settings = startup.rsi_settings;
+  const bool brake_test = !settings;
   const auto result = AdvanceDispatcherStartup(startup);
   if (brake_test && result.block_state == BLOCKSTATE::ERROR)
   {
@@ -802,9 +906,9 @@ Client::OperationUpdate Client::AdvanceStartupOperation(DispatcherStartup & star
 
   // New rising edge for the start command, the flag may be left set by a cancel.
   mxa_wrapper_.resetRSI();
-  if (!brake_test)
+  if (settings)
   {
-    auto & program = operation_.emplace<RsiProgram>(RsiProgram::STARTING);
+    auto & program = operation_.emplace<RsiProgram>(RsiProgram{*settings});
     return AdvanceRsiProgram(program);
   }
 
@@ -818,27 +922,31 @@ Client::OperationUpdate Client::AdvanceStartupOperation(DispatcherStartup & star
 
 Client::OperationUpdate Client::AdvanceRsiProgram(RsiProgram & program)
 {
+  using Phase = RsiProgram::Phase;
   OperationUpdate update;
-  if (!mxa_wrapper_.isServerActive() || program == RsiProgram::COMPLETE)
+  if (!mxa_wrapper_.isServerActive() || program.phase == Phase::COMPLETE)
   {
     return update;
   }
-  const auto result =
-    mxa_wrapper_.processRSI(static_cast<int>(control_mode_), static_cast<int>(cycle_time_));
-  if (result.block_state == BLOCKSTATE::ACTIVE && program == RsiProgram::STARTING)
+  const auto control_mode = static_cast<int>(program.settings.control_mode);
+  const auto cycle_time = static_cast<int>(program.settings.cycle_time);
+  const auto result = mxa_wrapper_.processRSI(control_mode, cycle_time);
+  if (result.block_state == BLOCKSTATE::ACTIVE && program.phase == Phase::STARTING)
   {
-    program = RsiProgram::SAMPLING;
+    program.phase = Phase::SAMPLING;
     update.sampling_started = true;
   }
   else if (
     result.block_state == BLOCKSTATE::DONE || result.block_state == BLOCKSTATE::ABORTED ||
     result.block_state == BLOCKSTATE::ERROR)
   {
-    program = RsiProgram::COMPLETE;
+    program.phase = Phase::COMPLETE;
     update.rsi_stopped = result.block_state == BLOCKSTATE::ABORTED;
     if (result.block_state == BLOCKSTATE::ERROR)
     {
-      update.rsi_error = result.error_code;
+      update.rsi_error = "mxA RSI TechFunction 2 failed with ID: " +
+                         std::to_string(result.error_code) + " (Int1=" +
+                         std::to_string(control_mode) + ", Int2=" + std::to_string(cycle_time) + ")";
     }
   }
   return update;

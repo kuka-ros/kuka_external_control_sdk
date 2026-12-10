@@ -46,13 +46,6 @@ class mxAWrapper
 public:
   mxAWrapper()
   {
-    for (int i = 0; i <= TECH_FUNC_PARAM_COUNT; i++)
-    {
-      int_array_[i] = 0;
-      real_array_[i] = 0.0;
-      bool_array_[i] = false;
-    }
-
     krc_read_.AXISGROUPIDX = DEFAULT_AXISGROUP_ID;
     krc_write_.AXISGROUPIDX = DEFAULT_AXISGROUP_ID;
     mxa_init_.AXISGROUPIDX = DEFAULT_AXISGROUP_ID;
@@ -69,13 +62,13 @@ public:
     krc_error_.AXISGROUPIDX = DEFAULT_AXISGROUP_ID;
     read_mxa_error_.AXISGROUPIDX = DEFAULT_AXISGROUP_ID;
 
-    mxa_tech_function_m_.BOOL_DATA = bool_array_.data();
-    mxa_tech_function_m_.INT_DATA = int_array_.data();
-    mxa_tech_function_m_.REAL_DATA = real_array_.data();
+    mxa_tech_function_m_.BOOL_DATA = motion_params_.bool_data.data();
+    mxa_tech_function_m_.INT_DATA = motion_params_.int_data.data();
+    mxa_tech_function_m_.REAL_DATA = motion_params_.real_data.data();
 
-    mxa_tech_function_s_.BOOL_DATA = bool_array_.data();
-    mxa_tech_function_s_.INT_DATA = int_array_.data();
-    mxa_tech_function_s_.REAL_DATA = real_array_.data();
+    mxa_tech_function_s_.BOOL_DATA = synchronous_params_.bool_data.data();
+    mxa_tech_function_s_.INT_DATA = synchronous_params_.int_data.data();
+    mxa_tech_function_s_.REAL_DATA = synchronous_params_.real_data.data();
 
     // Set AutExt block values
     mxa_aut_ext_.CONF_MESS = false;
@@ -304,6 +297,73 @@ public:
     return result;
   }
 
+  // Applies per-axis impedance (stiffness/damping) via a synchronous techfunction.
+  // Values are interleaved per axis: stiffness A1, damping A1, stiffness A2, ...
+  // Must be sent before the RSI program is active; the controller locks the
+  // values once motion starts. Only works with the Techfunction extension.
+  BLOCKRESULT setImpedance(const float * stiffness, const float * damping, int dof)
+  {
+    // The KRL impedance handler supports A1-A6, with two REALs per axis.
+    const int parameter_count = 2 * dof;
+    if (dof < 1 || dof > 6 || parameter_count > TECH_FUNC_PARAM_COUNT)
+    {
+      return BLOCKRESULT(BLOCKSTATE::ERROR);
+    }
+
+    for (int axis = 0; axis < dof; ++axis)
+    {
+      synchronous_params_.real_data[2 * axis + 1] = stiffness[axis];
+      synchronous_params_.real_data[2 * axis + 2] = damping[axis];
+    }
+
+    synchronous_params_.int_data[1] = parameter_count;
+    mxa_tech_function_s_.TECHFUNCTIONID = kImpedanceTechFunctionId;
+    mxa_tech_function_s_.PARAMETERCOUNT = parameter_count;
+    mxa_tech_function_s_.BUFFERMODE = 0;
+    mxa_tech_function_s_.EXECUTECMD = true;
+    mxa_tech_function_s_.OnCycle();
+
+    if (mxa_tech_function_s_.ERROR)
+    {
+      const auto error_id = mxa_tech_function_s_.ERRORID;
+      mxa_tech_function_s_.EXECUTECMD = false;
+      mxa_tech_function_s_.OnCycle();
+      synchronous_params_ = {};
+      return BLOCKRESULT(error_id);
+    }
+    else if (mxa_tech_function_s_.DONE)
+    {
+      mxa_tech_function_s_.EXECUTECMD = false;
+      mxa_tech_function_s_.OnCycle();
+      synchronous_params_ = {};
+      return BLOCKRESULT(BLOCKSTATE(BLOCKSTATE::DONE));
+    }
+    return BLOCKRESULT(BLOCKSTATE(BLOCKSTATE::ACTIVE));
+  }
+
+  bool resetImpedanceCommand()
+  {
+    if (
+      mxa_tech_function_s_.TECHFUNCTIONID != kImpedanceTechFunctionId ||
+      !mxa_tech_function_s_.EXECUTECMD)
+    {
+      return false;
+    }
+
+    mxa_tech_function_s_.EXECUTECMD = false;
+    mxa_tech_function_s_.OnCycle();
+    auto & command = KRC_AXISGROUPREFARR[DEFAULT_AXISGROUP_ID].COMMAND;
+    // The vendor block drops its execute state but can leave an unacknowledged telegram queued.
+    if (command.COMMANDID == 35 && command.CMDPARINT[41] == kImpedanceTechFunctionId)
+    {
+      MXA_RESETCOMMAND reset;
+      reset.AXISGROUPIDX = DEFAULT_AXISGROUP_ID;
+      reset.OnCycle();
+    }
+    synchronous_params_ = {};
+    return true;
+  }
+
   // Only works with Techfunction extension
   BLOCKRESULT processRSI(int control_mode, int cycle_time)
   {
@@ -499,9 +559,15 @@ private:
   KRC_WRITESYSVAR mxa_write_sys_var_;
 
   static constexpr int TECH_FUNC_PARAM_COUNT = 40;
-  std::array<int, TECH_FUNC_PARAM_COUNT + 1> int_array_;
-  std::array<bool, TECH_FUNC_PARAM_COUNT + 1> bool_array_;
-  std::array<float, TECH_FUNC_PARAM_COUNT + 1> real_array_;
+  static constexpr int kImpedanceTechFunctionId = 4;
+  struct TechFunctionParams
+  {
+    std::array<int, TECH_FUNC_PARAM_COUNT + 1> int_data{};
+    std::array<bool, TECH_FUNC_PARAM_COUNT + 1> bool_data{};
+    std::array<float, TECH_FUNC_PARAM_COUNT + 1> real_data{};
+  };
+  TechFunctionParams motion_params_{};
+  TechFunctionParams synchronous_params_{};
 
   static constexpr int DEFAULT_AXISGROUP_ID = 1;
   static constexpr int AUTOSTART_STATE_CONFMESS = 3;

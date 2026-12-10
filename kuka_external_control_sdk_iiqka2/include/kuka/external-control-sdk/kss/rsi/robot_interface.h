@@ -17,6 +17,7 @@
 
 #include <functional>
 #include <memory>
+#include <vector>
 
 #include "kuka/external-control-sdk/common/irobot.h"
 #include "kuka/external-control-sdk/kss/brake_test.h"
@@ -72,6 +73,10 @@ public:
   virtual bool IsRsiProgramCancelled() const { return false; }
   virtual Status TurnOnDrives() { return {ReturnCode::UNSUPPORTED, error_text}; }
   virtual Status TurnOffDrives() { return {ReturnCode::UNSUPPORTED, error_text}; }
+  virtual Status SetImpedance(const std::vector<double> &, const std::vector<double> &)
+  {
+    return {ReturnCode::UNSUPPORTED, error_text};
+  }
   virtual Status SetCycleTime(CycleTime cycle_time)
   {
     return {ReturnCode::UNSUPPORTED, error_text};

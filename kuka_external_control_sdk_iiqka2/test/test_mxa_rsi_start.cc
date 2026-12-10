@@ -20,6 +20,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <future>
 #include <memory>
 #include <string>
 #include <thread>
@@ -33,6 +34,7 @@
 
 using kuka::external::control::ControlMode;
 using kuka::external::control::EventHandler;
+using kuka::external::control::ReturnCode;
 using kuka::external::control::kss::BrakeTestState;
 using kuka::external::control::kss::CycleTime;
 using kuka::external::control::kss::mxa::BLOCKSTATE;
@@ -80,6 +82,7 @@ protected:
   static constexpr int kTechFunctionCmdId = 35;
   static constexpr int kTechFunctionStart = 2;
   static constexpr int kTechFunctionCancel = 3;
+  static constexpr int kTechFunctionImpedance = 4;
   static constexpr int kOrderStateDone = 6;
   static constexpr int kOrderStateAborted = 8;
 
@@ -110,6 +113,28 @@ protected:
     return std::holds_alternative<Client::Cancelling>(client_.operation_);
   }
 
+  std::future<kuka::external::control::Status> RequestImpedance()
+  {
+    return std::async(std::launch::async, [this] { return client_.SetImpedance({20.0}, {0.5}); });
+  }
+
+  bool WaitForImpedanceRequest()
+  {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    do
+    {
+      {
+        std::lock_guard<std::mutex> lock(client_.state_mutex_);
+        if (std::holds_alternative<Client::ApplyingImpedance>(client_.operation_))
+        {
+          return true;
+        }
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    } while (std::chrono::steady_clock::now() < deadline);
+    return false;
+  }
+
   // One keep-alive cycle, with the KRC echoing every new command
   void Cycle()
   {
@@ -128,6 +153,10 @@ protected:
       if (group.COMMAND.CMDPARINT[41] == kTechFunctionCancel)
       {
         cancels_.push_back(group.COMMAND.ORDERID);
+      }
+      else if (group.COMMAND.CMDPARINT[41] == kTechFunctionImpedance)
+      {
+        impedance_orders_.push_back(group.COMMAND.ORDERID);
       }
       else
       {
@@ -176,6 +205,7 @@ protected:
   RecordingEventHandler * handler_ = nullptr;
   std::vector<int> issued_;
   std::vector<int> cancels_;
+  std::vector<int> impedance_orders_;
   int last_seen_order_ = 0;
   bool acknowledge_commands_ = true;
 };
@@ -186,9 +216,83 @@ TEST_F(MxaRsiStart, RunningDispatcherGetsOneStartCommand)
   Cycles(50);
 
   EXPECT_EQ(issued_.size(), 1u);
-  EXPECT_EQ(std::get<Client::RsiProgram>(client_.operation_), Client::RsiProgram::SAMPLING);
+  EXPECT_EQ(
+    std::get<Client::RsiProgram>(client_.operation_).phase, Client::RsiProgram::Phase::SAMPLING);
   EXPECT_EQ(handler_->sampling_count, 1);
   EXPECT_TRUE(handler_->errors.empty());
+}
+
+TEST_F(MxaRsiStart, AppliesImpedanceBeforeStartingRsiWithRequestedSettings)
+{
+  Cycle();
+  auto request = RequestImpedance();
+  ASSERT_TRUE(WaitForImpedanceRequest());
+  EXPECT_EQ(
+    client_.StartRSI(ControlMode::JOINT_IMPEDANCE_CONTROL, CycleTime::RSI_4MS).return_code,
+    ReturnCode::ERROR);
+  EXPECT_EQ(client_.RequestRsiCancel().return_code, ReturnCode::ERROR);
+  EXPECT_EQ(client_.RequestBrakeTest().return_code, ReturnCode::ERROR);
+  EXPECT_EQ(client_.SetImpedance({30.0}, {0.6}).return_code, ReturnCode::ERROR);
+  client_.ResetRSI();
+
+  Cycle();
+  ASSERT_EQ(impedance_orders_.size(), 1u);
+  const auto & command = KRC_AXISGROUPREFARR[kAxisGroup].COMMAND;
+  EXPECT_FLOAT_EQ(command.CMDPARREAL[1], 20.0f);
+  EXPECT_FLOAT_EQ(command.CMDPARREAL[2], 0.5f);
+  ReportOrderState(impedance_orders_.front(), kOrderStateDone);
+  Cycles(5);
+  ASSERT_EQ(request.wait_for(std::chrono::milliseconds(500)), std::future_status::ready);
+  ASSERT_EQ(request.get().return_code, ReturnCode::OK);
+
+  ASSERT_EQ(
+    client_.StartRSI(ControlMode::JOINT_IMPEDANCE_CONTROL, CycleTime::RSI_4MS).return_code,
+    ReturnCode::OK);
+  EXPECT_EQ(client_.SetImpedance({30.0}, {0.6}).return_code, ReturnCode::ERROR);
+  Cycle();
+  ASSERT_EQ(issued_.size(), 1u);
+  EXPECT_EQ(command.CMDPARINT[1], static_cast<int>(ControlMode::JOINT_IMPEDANCE_CONTROL));
+  EXPECT_EQ(command.CMDPARINT[2], static_cast<int>(CycleTime::RSI_4MS));
+}
+
+TEST_F(MxaRsiStart, DisconnectWithdrawsPendingImpedanceCommand)
+{
+  EXPECT_EQ(client_.SetImpedance({20.0}, {0.5}).return_code, ReturnCode::ERROR);
+  Cycle();
+  acknowledge_commands_ = false;
+  auto request = RequestImpedance();
+  ASSERT_TRUE(WaitForImpedanceRequest());
+  Cycle();
+  ASSERT_EQ(impedance_orders_.size(), 1u);
+
+  client_.AdvanceOperation(false);
+  ASSERT_EQ(request.wait_for(std::chrono::milliseconds(500)), std::future_status::ready);
+  const auto result = request.get();
+  EXPECT_EQ(result.return_code, ReturnCode::TIMEOUT);
+  EXPECT_STREQ(result.message, "Lost mxA connection while setting impedance");
+
+  Cycles(5);
+  EXPECT_EQ(impedance_orders_.size(), 1u);
+  EXPECT_EQ(KRC_AXISGROUPREFARR[kAxisGroup].COMMAND.COMMANDID, 0);
+}
+
+TEST_F(MxaRsiStart, ImpedanceAcknowledgementTimeoutWithdrawsPendingCommand)
+{
+  Cycle();
+  acknowledge_commands_ = false;
+  auto request = RequestImpedance();
+  ASSERT_TRUE(WaitForImpedanceRequest());
+  Cycle();
+  ASSERT_EQ(impedance_orders_.size(), 1u);
+
+  const auto result = request.get();
+  EXPECT_EQ(result.return_code, ReturnCode::TIMEOUT);
+  EXPECT_STREQ(result.message, "Timed out waiting for mxA impedance acknowledgement");
+  EXPECT_EQ(client_.RequestBrakeTest().return_code, ReturnCode::ERROR);
+
+  Cycle();
+  EXPECT_EQ(KRC_AXISGROUPREFARR[kAxisGroup].COMMAND.COMMANDID, 0);
+  EXPECT_EQ(client_.RequestBrakeTest().return_code, ReturnCode::OK);
 }
 
 TEST_F(MxaRsiStart, SecondStartAfterCancelGetsANewCommand)
@@ -524,9 +628,7 @@ TEST_F(MxaRsiStart, CancelIsRejectedWithoutDiscardingBrakeTestStartup)
 
   EXPECT_EQ(client_.RequestRsiCancel().return_code, kuka::external::control::ReturnCode::ERROR);
   client_.ResetRSI();
-  EXPECT_EQ(
-    std::get<Client::DispatcherStartup>(client_.operation_).owner,
-    Client::DispatcherStartup::Owner::BRAKE_TEST);
+  EXPECT_FALSE(std::get<Client::DispatcherStartup>(client_.operation_).rsi_settings);
   EXPECT_EQ(client_.GetBrakeTestStatus().state, BrakeTestState::REQUESTED);
 
   Cycle();
@@ -676,7 +778,8 @@ TEST_F(MxaRsiStart, DoneEndsTheStart)
   Cycles(50);
 
   EXPECT_EQ(issued_.size(), 1u);
-  EXPECT_EQ(std::get<Client::RsiProgram>(client_.operation_), Client::RsiProgram::COMPLETE);
+  EXPECT_EQ(
+    std::get<Client::RsiProgram>(client_.operation_).phase, Client::RsiProgram::Phase::COMPLETE);
   EXPECT_TRUE(handler_->errors.empty());
 }
 

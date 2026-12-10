@@ -25,6 +25,7 @@
 #include <string>
 #include <thread>
 #include <variant>
+#include <vector>
 
 #include "kuka/external-control-sdk/common/irobot.h"
 #include "kuka/external-control-sdk/kss/configuration.h"
@@ -64,8 +65,11 @@ public:
   // True once the requested cancel is done and the client is reset
   bool IsRsiCancelled() const;
 
+  // Sends per-axis impedance to the KRC while the mxA client is connected and idle.
+  Status SetImpedance(const std::vector<double> & stiffness, const std::vector<double> & damping);
+
   // Clear the local RSI state or acknowledge a recovery error. Does not interrupt a brake test,
-  // a cancellation that is in progress, or recovery of an unacknowledged cancel order.
+  // impedance setup, a cancellation in progress, or recovery of an unacknowledged cancel order.
   void ResetRSI();
 
   // Turn on drives
@@ -100,13 +104,13 @@ private:
   {
     std::shared_ptr<CancelOperation> completed_cancel;
   };
+  struct RsiSettings
+  {
+    ControlMode control_mode = ControlMode::UNSPECIFIED;
+    CycleTime cycle_time = CycleTime::UNSPECIFIED;
+  };
   struct DispatcherStartup
   {
-    enum class Owner
-    {
-      RSI,
-      BRAKE_TEST
-    };
     enum class Phase
     {
       REQUESTED,
@@ -115,18 +119,31 @@ private:
       STARTING
     };
 
-    Owner owner;
+    // Brake-test startup has no RSI settings.
+    std::optional<RsiSettings> rsi_settings;
     Phase phase = Phase::REQUESTED;
     int pre_start_cycles = 0;
     int stop_message_cycles = 0;
     bool stop_message_reset_used = false;
     bool advanced = false;
   };
-  enum class RsiProgram
+  struct RsiProgram
   {
-    STARTING,
-    SAMPLING,
-    COMPLETE
+    enum class Phase
+    {
+      STARTING,
+      SAMPLING,
+      COMPLETE
+    };
+    RsiSettings settings;
+    Phase phase = Phase::STARTING;
+  };
+  struct ApplyingImpedance
+  {
+    std::vector<float> stiffness;
+    std::vector<float> damping;
+    std::optional<Status> result;
+    bool withdrawn = false;
   };
   struct BrakeTesting
   {
@@ -144,15 +161,16 @@ private:
   {
     bool cancel_order_pending = false;
   };
-  using Operation =
-    std::variant<Idle, DispatcherStartup, RsiProgram, BrakeTesting, Cancelling, RecoveryRequired>;
+  using Operation = std::variant<
+    Idle, ApplyingImpedance, DispatcherStartup, RsiProgram, BrakeTesting, Cancelling,
+    RecoveryRequired>;
 
   struct OperationUpdate
   {
     bool sampling_started = false;
     const char * startup_error = nullptr;
     bool rsi_stopped = false;
-    std::optional<int> rsi_error;
+    std::string rsi_error;
     std::optional<BLOCKRESULT> cancel_result;
   };
 
@@ -176,6 +194,7 @@ private:
   BLOCKRESULT AdvanceDispatcherStartup(DispatcherStartup & startup);
   BLOCKRESULT ResetProgramBeforeStart(DispatcherStartup & startup);
   void AbandonDispatcherStartup();
+  void AdvanceImpedance(ApplyingImpedance & impedance, bool connected);
   OperationUpdate AdvanceRsiProgram(RsiProgram & program);
   void AdvanceBrakeTest(BrakeTesting & test);
   std::optional<BLOCKRESULT> AdvanceCancellation(Cancelling & cancelling, bool connected);
@@ -233,6 +252,9 @@ private:
   // Shared by API callers and the keep-alive thread.
   mutable std::mutex state_mutex_;
   Operation operation_{Idle{}};
+  bool link_connected_ = false;
+  // Report the last accepted RSI settings even after the program ends.
+  RsiSettings last_rsi_settings_;
   BrakeTestStatus brake_test_result_{};
   bool abandon_dispatcher_start_ = false;
   // Above the longest cancel seen on hardware
@@ -252,12 +274,12 @@ private:
   // Bounds both the cancellation operation and the wait by blocking callers.
   static constexpr std::chrono::milliseconds kCancelTimeout{1000};
 
+  static constexpr std::chrono::seconds kImpedanceTimeout{2};
+  std::condition_variable impedance_finished_cv_;
+
   std::unique_ptr<IEventHandlerExtension> event_handler_extension_;
 
   std::unique_ptr<IStatusUpdateHandler> status_update_handler_;
-
-  CycleTime cycle_time_ = CycleTime::UNSPECIFIED;
-  ControlMode control_mode_ = ControlMode::UNSPECIFIED;
 
   int active_error_code_ = 0;
 
