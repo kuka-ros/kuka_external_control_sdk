@@ -105,7 +105,11 @@ TEST_P(MxaImpedanceRequest, RejectsOverlapUntilFirstCallerConsumesResult)
   EXPECT_EQ(client.impedance_stiffness_, std::vector<float>{10.0f});
 }
 
+#ifdef INSTANTIATE_TEST_SUITE_P
 INSTANTIATE_TEST_SUITE_P(PendingOrCompleted, MxaImpedanceRequest, testing::Bool());
+#else
+INSTANTIATE_TEST_CASE_P(PendingOrCompleted, MxaImpedanceRequest, testing::Bool());
+#endif
 
 TEST(MxaImpedanceConnection, RejectsRequestsWhileDisconnected)
 {
