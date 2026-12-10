@@ -87,13 +87,13 @@ TEST_P(MxaImpedanceRequest, RejectsOverlapUntilFirstCallerConsumesResult)
   while (second_request.wait_for(std::chrono::milliseconds(1)) != std::future_status::ready)
   {
     std::lock_guard<std::mutex> lock(client.set_impedance_mutex_);
-    if (client.impedance_stiffness_.front() == 20.0f ||
-        std::chrono::steady_clock::now() >= deadline)
+    if (
+      client.impedance_stiffness_.front() == 20.0f || std::chrono::steady_clock::now() >= deadline)
     {
       ADD_FAILURE() << "Overlapping request did not reject promptly";
       client.set_impedance_requested_ = false;
       client.set_impedance_finished_ = true;
-      client.set_impedance_ok_ = true;
+      client.set_impedance_result_ = ReturnCode::OK;
       client.set_impedance_finished_cv_.notify_one();
       break;
     }
@@ -106,6 +106,68 @@ TEST_P(MxaImpedanceRequest, RejectsOverlapUntilFirstCallerConsumesResult)
 }
 
 INSTANTIATE_TEST_SUITE_P(PendingOrCompleted, MxaImpedanceRequest, testing::Bool());
+
+TEST(MxaImpedanceConnection, RejectsRequestsWhileDisconnected)
+{
+  Client client("127.0.0.1", 1);
+
+  const auto result = client.SetImpedance({20.0}, {0.5});
+  EXPECT_EQ(result.return_code, ReturnCode::ERROR);
+  EXPECT_STREQ(result.message, "Cannot set impedance while mxA is disconnected");
+  EXPECT_FALSE(client.set_impedance_requested_);
+}
+
+TEST(MxaImpedanceConnection, FailsPendingRequestOnDisconnect)
+{
+  Client client("127.0.0.1", 1);
+  client.ProcessImpedance(true);
+  auto request =
+    std::async(std::launch::async, [&client] { return client.SetImpedance({20.0}, {0.5}); });
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+  bool pending = false;
+  while (!pending && std::chrono::steady_clock::now() < deadline)
+  {
+    {
+      std::lock_guard<std::mutex> lock(client.set_impedance_mutex_);
+      pending = client.set_impedance_requested_;
+    }
+    if (!pending)
+    {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  }
+  ASSERT_TRUE(pending);
+
+  auto & block = client.mxa_wrapper_.mxa_tech_function_s_;
+  auto & command = KRC_AXISGROUPREFARR[block.AXISGROUPIDX].COMMAND;
+  block.TECHFUNCTIONID = 4;
+  block.PARAMETERCOUNT = 2;
+  block.EXECUTECMD = true;
+  command.COMMANDID = 35;
+  command.CMDPARINT[41] = 4;
+  EXPECT_TRUE(client.ProcessImpedance(false));
+  ASSERT_EQ(request.wait_for(std::chrono::milliseconds(500)), std::future_status::ready);
+  const auto result = request.get();
+  EXPECT_EQ(result.return_code, ReturnCode::TIMEOUT);
+  EXPECT_STREQ(result.message, "Lost mxA connection while setting impedance");
+  EXPECT_FALSE(client.set_impedance_requested_);
+  client.ProcessImpedance(true);
+  EXPECT_FALSE(block.EXECUTECMD);
+  EXPECT_EQ(command.COMMANDID, 0);
+}
+
+TEST(MxaImpedanceConnection, WithdrawsRequestWhenAcknowledgementTimesOut)
+{
+  Client client("127.0.0.1", 1);
+  client.ProcessImpedance(true);
+
+  const auto result = client.SetImpedance({20.0}, {0.5});
+  EXPECT_EQ(result.return_code, ReturnCode::TIMEOUT);
+  EXPECT_STREQ(result.message, "Timed out waiting for mxA impedance acknowledgement");
+
+  client.ProcessImpedance(true);
+  EXPECT_FALSE(client.mxa_wrapper_.mxa_tech_function_s_.EXECUTECMD);
+}
 
 TEST(MxaBrakeTestStartup, FailureIsLatchedAndCanBeResetAndRetried)
 {

@@ -47,6 +47,8 @@ All other methods work as described in the generic `IRobot` interface descriptio
 
 With mxAutomation, apply per-axis stiffness and damping with `SetImpedance()` before starting joint impedance control. The controller rejects an impedance start without valid settings and clears those settings after a normal impedance session. Apply them again before restarting. The SDK rejects overlapping `SetImpedance()` requests.
 
+`SetImpedance()` requires an mxAutomation connection and waits up to two seconds for acknowledgement. If the connection drops during the request or acknowledgement times out, the SDK returns `TIMEOUT`. A timeout does not confirm whether the controller applied a command that was already transmitted.
+
 If you wish to look into the implementation, you may want to start with [`robot_interface.h`](../../kuka_external_control_sdk_iiqka2/include/kuka/external-control-sdk/kss/eki/robot_interface.h).
 
 ## Convenience Wrapper Class

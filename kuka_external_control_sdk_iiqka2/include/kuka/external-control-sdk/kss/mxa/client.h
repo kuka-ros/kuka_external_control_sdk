@@ -139,10 +139,15 @@ private:
 
   void SetToCancelled();
 
+  bool ProcessImpedance(bool connected);
+
   // Impedance request handshake between the caller and the keep-alive thread
-  std::atomic<bool> set_impedance_requested_{false};
+  static constexpr std::chrono::seconds kImpedanceTimeout{2};
+  bool impedance_connected_{false};
+  bool impedance_reset_pending_{false};
+  bool set_impedance_requested_{false};
   bool set_impedance_finished_{false};
-  bool set_impedance_ok_{false};
+  ReturnCode set_impedance_result_{ReturnCode::ERROR};
   int set_impedance_error_code_{0};
   std::mutex set_impedance_mutex_;
   std::condition_variable set_impedance_finished_cv_;

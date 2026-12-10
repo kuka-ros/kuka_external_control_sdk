@@ -162,18 +162,32 @@ Status Client::SetImpedance(
     {
       return {ReturnCode::ERROR, "Another impedance request is in progress"};
     }
+    if (!impedance_connected_ || stop_requested_)
+    {
+      return {ReturnCode::ERROR, "Cannot set impedance while mxA is disconnected"};
+    }
 
     impedance_stiffness_.assign(stiffness.begin(), stiffness.end());
     impedance_damping_.assign(damping.begin(), damping.end());
-    set_impedance_ok_ = false;
     set_impedance_error_code_ = 0;
     set_impedance_requested_ = true;
 
-    set_impedance_finished_cv_.wait(impedance_lock, [this] { return set_impedance_finished_; });
+    if (!set_impedance_finished_cv_.wait_for(
+          impedance_lock, kImpedanceTimeout, [this] { return set_impedance_finished_; }))
+    {
+      set_impedance_requested_ = false;
+      impedance_reset_pending_ = true;
+      return {ReturnCode::TIMEOUT, "Timed out waiting for mxA impedance acknowledgement"};
+    }
+
     set_impedance_finished_ = false;
-    if (set_impedance_ok_)
+    if (set_impedance_result_ == ReturnCode::OK)
     {
       return {ReturnCode::OK, "Impedance set"};
+    }
+    if (set_impedance_result_ == ReturnCode::TIMEOUT)
+    {
+      return {ReturnCode::TIMEOUT, "Lost mxA connection while setting impedance"};
     }
     if (set_impedance_error_code_ != 0)
     {
@@ -354,6 +368,44 @@ void Client::UpdateBrakeTestStatus(
   brake_test_status_.compare_exchange_strong(previous_status, status);
 }
 
+bool Client::ProcessImpedance(bool connected)
+{
+  std::lock_guard<std::mutex> lock(set_impedance_mutex_);
+  impedance_connected_ = connected;
+  bool reset = false;
+  if (!connected || impedance_reset_pending_)
+  {
+    reset = mxa_wrapper_.resetImpedanceCommand();
+    impedance_reset_pending_ = false;
+  }
+  if (!set_impedance_requested_)
+  {
+    return reset;
+  }
+
+  if (connected)
+  {
+    const auto result = mxa_wrapper_.setImpedance(
+      impedance_stiffness_.data(), impedance_damping_.data(),
+      static_cast<int>(impedance_stiffness_.size()));
+    if (result.block_state != BLOCKSTATE::DONE && result.block_state != BLOCKSTATE::ERROR)
+    {
+      return reset;
+    }
+    set_impedance_result_ =
+      result.block_state == BLOCKSTATE::DONE ? ReturnCode::OK : ReturnCode::ERROR;
+    set_impedance_error_code_ = result.error_code;
+  }
+  else
+  {
+    set_impedance_result_ = ReturnCode::TIMEOUT;
+  }
+  set_impedance_finished_ = true;
+  set_impedance_requested_ = false;
+  set_impedance_finished_cv_.notify_one();
+  return reset;
+}
+
 void Client::StartKeepAliveThread()
 {
   keep_alive_thread_ = std::thread(
@@ -383,6 +435,10 @@ void Client::StartKeepAliveThread()
           // Mark MXA UDP timeout as an error except in the first ticks, since
           // that always occurs
           connected = false;
+          if (ProcessImpedance(false))
+          {
+            mxa_wrapper_.setmxAInput(write_buffer_);
+          }
           event_handler_->OnError("Keep-alive thread: UDP subscriber receive timed out");
         }
         if (connected)
@@ -469,30 +525,7 @@ void Client::StartKeepAliveThread()
           }
 
           // The impedance TechFunction runs in parallel without the robot interpreter.
-          if (set_impedance_requested_)
-          {
-            std::vector<float> stiffness_copy;
-            std::vector<float> damping_copy;
-            {
-              std::lock_guard<std::mutex> impedance_lock(set_impedance_mutex_);
-              stiffness_copy = impedance_stiffness_;
-              damping_copy = impedance_damping_;
-            }
-            auto impedance_res = mxa_wrapper_.setImpedance(
-              stiffness_copy.data(), damping_copy.data(), static_cast<int>(stiffness_copy.size()));
-            if (
-              impedance_res.block_state == BLOCKSTATE::DONE ||
-              impedance_res.block_state == BLOCKSTATE::ERROR)
-            {
-              std::unique_lock<std::mutex> impedance_lock(set_impedance_mutex_);
-              set_impedance_ok_ = impedance_res.block_state == BLOCKSTATE::DONE;
-              set_impedance_error_code_ = impedance_res.error_code;
-              set_impedance_finished_ = true;
-              set_impedance_requested_ = false;
-              impedance_lock.unlock();
-              set_impedance_finished_cv_.notify_one();
-            }
-          }
+          ProcessImpedance(true);
 
           // Call program starting RSI
           if (mxa_wrapper_.isServerActive() && start_rsi_)
@@ -567,16 +600,7 @@ void Client::StartKeepAliveThread()
         }
       }
 
-      // Unblock any caller waiting on a pending impedance request on shutdown
-      if (set_impedance_requested_)
-      {
-        std::unique_lock<std::mutex> impedance_lock(set_impedance_mutex_);
-        set_impedance_ok_ = false;
-        set_impedance_finished_ = true;
-        set_impedance_requested_ = false;
-        impedance_lock.unlock();
-        set_impedance_finished_cv_.notify_one();
-      }
+      ProcessImpedance(false);
     });
 }
 

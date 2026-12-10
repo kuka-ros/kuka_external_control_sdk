@@ -264,7 +264,7 @@ public:
     }
 
     synchronous_params_.int_data[1] = parameter_count;
-    mxa_tech_function_s_.TECHFUNCTIONID = 4;
+    mxa_tech_function_s_.TECHFUNCTIONID = kImpedanceTechFunctionId;
     mxa_tech_function_s_.PARAMETERCOUNT = parameter_count;
     mxa_tech_function_s_.BUFFERMODE = 0;
     mxa_tech_function_s_.EXECUTECMD = true;
@@ -286,6 +286,29 @@ public:
       return BLOCKRESULT(BLOCKSTATE(BLOCKSTATE::DONE));
     }
     return BLOCKRESULT(BLOCKSTATE(BLOCKSTATE::ACTIVE));
+  }
+
+  bool resetImpedanceCommand()
+  {
+    if (
+      mxa_tech_function_s_.TECHFUNCTIONID != kImpedanceTechFunctionId ||
+      !mxa_tech_function_s_.EXECUTECMD)
+    {
+      return false;
+    }
+
+    mxa_tech_function_s_.EXECUTECMD = false;
+    mxa_tech_function_s_.OnCycle();
+    auto & command = KRC_AXISGROUPREFARR[DEFAULT_AXISGROUP_ID].COMMAND;
+    // The vendor block drops its execute state but can leave an unacknowledged telegram queued.
+    if (command.COMMANDID == 35 && command.CMDPARINT[41] == kImpedanceTechFunctionId)
+    {
+      MXA_RESETCOMMAND reset;
+      reset.AXISGROUPIDX = DEFAULT_AXISGROUP_ID;
+      reset.OnCycle();
+    }
+    synchronous_params_ = {};
+    return true;
   }
 
   // Only works with Techfunction extension
@@ -461,6 +484,7 @@ private:
   KRC_WRITESYSVAR mxa_write_sys_var_;
 
   static constexpr int TECH_FUNC_PARAM_COUNT = 40;
+  static constexpr int kImpedanceTechFunctionId = 4;
   struct TechFunctionParams
   {
     std::array<int, TECH_FUNC_PARAM_COUNT + 1> int_data{};
