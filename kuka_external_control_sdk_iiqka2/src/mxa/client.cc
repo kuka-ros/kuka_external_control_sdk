@@ -143,6 +143,44 @@ void Client::SetToCancelled()
   cancel_finished_cv_.notify_one();
 }
 
+Status Client::SetImpedance(
+  const std::vector<double> & stiffness, const std::vector<double> & damping)
+{
+  if (rsi_started_)
+  {
+    return {ReturnCode::ERROR, "Cannot set impedance while RSI is active"};
+  }
+
+  if (stiffness.size() != damping.size() || stiffness.empty())
+  {
+    return {ReturnCode::ERROR, "Stiffness and damping must be non-empty and of equal size"};
+  }
+
+  {
+    std::unique_lock<std::mutex> impedance_lock(set_impedance_mutex_);
+    impedance_stiffness_.assign(stiffness.begin(), stiffness.end());
+    impedance_damping_.assign(damping.begin(), damping.end());
+    set_impedance_finished_ = false;
+    set_impedance_ok_ = false;
+    set_impedance_error_code_ = 0;
+    set_impedance_requested_ = true;
+
+    set_impedance_finished_cv_.wait(impedance_lock, [this] { return set_impedance_finished_; });
+    if (set_impedance_ok_)
+    {
+      return {ReturnCode::OK, "Impedance set"};
+    }
+    if (set_impedance_error_code_ != 0)
+    {
+      const auto message =
+        "mxA impedance TechFunction 4 failed with ID: " + std::to_string(set_impedance_error_code_);
+      return {ReturnCode::ERROR, message.c_str()};
+    }
+  }
+
+  return {ReturnCode::ERROR, "Failed to set impedance"};
+}
+
 void Client::ResetRSI()
 {
   rsi_started_ = false;
@@ -425,11 +463,39 @@ void Client::StartKeepAliveThread()
             }
           }
 
+          // The impedance TechFunction runs in parallel without the robot interpreter.
+          if (set_impedance_requested_)
+          {
+            std::vector<float> stiffness_copy;
+            std::vector<float> damping_copy;
+            {
+              std::lock_guard<std::mutex> impedance_lock(set_impedance_mutex_);
+              stiffness_copy = impedance_stiffness_;
+              damping_copy = impedance_damping_;
+            }
+            auto impedance_res = mxa_wrapper_.setImpedance(
+              stiffness_copy.data(), damping_copy.data(),
+              static_cast<int>(stiffness_copy.size()));
+            if (
+              impedance_res.block_state == BLOCKSTATE::DONE ||
+              impedance_res.block_state == BLOCKSTATE::ERROR)
+            {
+              std::unique_lock<std::mutex> impedance_lock(set_impedance_mutex_);
+              set_impedance_ok_ = impedance_res.block_state == BLOCKSTATE::DONE;
+              set_impedance_error_code_ = impedance_res.error_code;
+              set_impedance_finished_ = true;
+              set_impedance_requested_ = false;
+              impedance_lock.unlock();
+              set_impedance_finished_cv_.notify_one();
+            }
+          }
+
           // Call program starting RSI
           if (mxa_wrapper_.isServerActive() && start_rsi_)
           {
-            auto process_rsi_res = mxa_wrapper_.processRSI(
-              static_cast<int>(control_mode_), static_cast<int>(cycle_time_));
+            const auto control_mode = static_cast<int>(control_mode_);
+            const auto cycle_time = static_cast<int>(cycle_time_);
+            const auto process_rsi_res = mxa_wrapper_.processRSI(control_mode, cycle_time);
             if (
               process_rsi_res.block_state == BLOCKSTATE::ACTIVE && !rsi_started_notification_sent_)
             {
@@ -439,6 +505,14 @@ void Client::StartKeepAliveThread()
             if (process_rsi_res.block_state == BLOCKSTATE::DONE)
             {
               start_rsi_ = false;
+            }
+            else if (process_rsi_res.block_state == BLOCKSTATE::ERROR)
+            {
+              start_rsi_ = false;
+              event_handler_->OnError(
+                "mxA RSI startup TechFunction 2 failed with ID: " +
+                std::to_string(process_rsi_res.error_code) + " (Int1=" +
+                std::to_string(control_mode) + ", Int2=" + std::to_string(cycle_time) + ")");
             }
           }
           // ----------------------------------------------------------------------------
@@ -487,6 +561,17 @@ void Client::StartKeepAliveThread()
         {
           tick++;
         }
+      }
+
+      // Unblock any caller waiting on a pending impedance request on shutdown
+      if (set_impedance_requested_)
+      {
+        std::unique_lock<std::mutex> impedance_lock(set_impedance_mutex_);
+        set_impedance_ok_ = false;
+        set_impedance_finished_ = true;
+        set_impedance_requested_ = false;
+        impedance_lock.unlock();
+        set_impedance_finished_cv_.notify_one();
       }
     });
 }

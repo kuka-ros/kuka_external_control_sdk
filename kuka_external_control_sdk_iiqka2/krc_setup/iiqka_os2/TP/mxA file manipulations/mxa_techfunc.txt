@@ -1,5 +1,9 @@
-      case 2 ; RSI joint pos
-         rsi_joint_pos()
+      case 2 ; RSI streaming
+         IF ((gMxA_CmdQ_Int1[CommandQueueIndex] == 1) OR (gMxA_CmdQ_Int1[CommandQueueIndex] == 2)) AND (gMxA_CmdQ_Int2[CommandQueueIndex] == 1) THEN
+            rsi_streaming(gMxA_CmdQ_Int1[CommandQueueIndex])
+         ELSE
+            mxA_Error(MXA69_INVALID_TECH_FUNCT, "nIndex")
+         ENDIF
       case 3 ; Cancel
          mode = #SYNC
          CWRITE($CMD, state, mode, "CANCEL 1")
