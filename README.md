@@ -2,6 +2,8 @@
 
 This repository provides the SDK used for KUKA external control on iiQKA.OS2. It is consumed by the ROS 2 drivers and other tooling.
 
+The official SDK provides RSI and mxAutomation. The [community EKI SDK](https://github.com/kroshu/kuka-external-control-sdk/tree/master/kuka_external_control_sdk_iiqka2_eki_rsi) is maintained separately and builds against the installed official SDK.
+
 GitHub CI | SonarCloud
 ------------ | --------------
 [![Build Status](https://github.com/kuka-ros/kuka_external_control_sdk/actions/workflows/industrial_ci.yml/badge.svg)](https://github.com/kuka-ros/kuka_external_control_sdk/actions/workflows/industrial_ci.yml) | [![Quality gate status](https://sonarcloud.io/api/project_badges/measure?project=kuka-ros_kuka_external_control_sdk&metric=alert_status&token=541838268065ace6b784e876d345f7cbbefa5f9a)](https://sonarcloud.io/summary/new_code?id=kuka-ros_kuka_external_control_sdk)
@@ -37,8 +39,8 @@ The methods of the IRobot class provide the general interface:
 - `ReceiveMotionState(std::chrono::milliseconds timeout)`: Attempts to receive the current motion state of the robot within the provided timeout.
 - `GetControlSignal()`: Returns the most recent control signal, which the user can fill with the desired data.
 - `GetLastMotionState()`: Returns the most recent motion state of the control flow.
-- `SwitchControlMode(ControlMode control_mode)`: Supported when using the EKI or mxA wrapper; not supported by the RSI-only interface.
-- `RegisterEventHandler(std::unique_ptr<EventHandler>&& event_handler)`: Supported when using the EKI or mxA wrapper; not supported by the RSI-only interface.
+- `SwitchControlMode(ControlMode control_mode)`: Supported when using the mxA wrapper; not supported by the RSI-only interface.
+- `RegisterEventHandler(std::unique_ptr<EventHandler>&& event_handler)`: Supported when using the mxA wrapper; not supported by the RSI-only interface.
 
 ### SDK Usage
 

@@ -331,7 +331,7 @@ struct Configuration
   {
     UNSPECIFIED = 0,
     MXA_RSI = 1,
-    EKI_RSI = 2,
+    EKI_RSI = 2,  // Legacy value; not accepted by the KUKA Robot factory.
     RSI_ONLY = 3
   };
 

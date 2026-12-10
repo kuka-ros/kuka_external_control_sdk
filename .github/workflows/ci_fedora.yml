@@ -22,7 +22,7 @@ jobs:
     - name: Install dependencies
       run: |
         #!/bin/bash
-        dnf install -y cmake gcc-c++ openssl-devel gtest-devel tinyxml2-devel
+        dnf install -y cmake gcc-c++ openssl-devel gtest-devel
 
     - name: Build and install common SDK
       run: mkdir -p build && cd build && cmake -DBUILD_TESTING=0 -DCMAKE_INSTALL_PREFIX=$HOME/.local .. && make install

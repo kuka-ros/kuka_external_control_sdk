@@ -11,13 +11,7 @@ endif()
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_INSTALL_LIBDIR ${CMAKE_INSTALL_PREFIX}/lib)
 
-list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}/cmake")
-
 find_package(Threads REQUIRED)
-find_package(tinyxml2 QUIET)
-if(NOT tinyxml2_FOUND)
-  find_package(tinyxml2_vendor REQUIRED)
-endif()
 find_package(kuka_external_control_sdk_common QUIET)
 if(NOT kuka_external_control_sdk_common_FOUND)
   list(APPEND CMAKE_PREFIX_PATH "${CMAKE_INSTALL_PREFIX}")
@@ -28,8 +22,6 @@ set(common_target_name "Kuka::kuka-external-control-sdk-common")
 set(target_name "kuka-external-control-sdk-iiqka2")
 
 set(sources
-  ${iiQKA2_directory}/src/eki/client.cc
-  ${iiQKA2_directory}/src/eki/robot_interface.cc
   ${iiQKA2_directory}/src/mxa/client.cc
   ${iiQKA2_directory}/src/mxa/robot_interface.cc
   ${iiQKA2_directory}/src/rsi/endpoint.cc
@@ -49,8 +41,6 @@ target_link_libraries(${target_name}
   PUBLIC
     Threads::Threads
     ${common_target_name}
-  PRIVATE
-    tinyxml2
 )
 
 get_target_property(COMMON_INCLUDE_DIRS ${common_target_name} INTERFACE_INCLUDE_DIRECTORIES)
@@ -70,8 +60,8 @@ if(BUILD_TESTING)
   )
 
   add_executable(
-    test_eki_client_parsing
-    test/test_eki_client_parsing.cc
+    test_iiqka2_robot_factory
+    test/test_robot_factory.cc
   )
 
   add_executable(
@@ -87,7 +77,7 @@ if(BUILD_TESTING)
   )
 
   target_link_libraries(
-    test_eki_client_parsing
+    test_iiqka2_robot_factory
     GTest::gtest_main
     ${target_name}
     GTest::gtest
@@ -105,19 +95,12 @@ if(BUILD_TESTING)
     "$<BUILD_INTERFACE:${iiQKA2_directory}/test>"
   )
 
-  target_include_directories(test_eki_client_parsing PUBLIC
-    "$<BUILD_INTERFACE:${iiQKA2_directory}/include>"
-    "$<BUILD_INTERFACE:${iiQKA2_directory}/test>"
-    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../kuka_external_control_sdk_common/utils/include>"
-  )
-
   target_compile_features(test_iiqka2_message_builder INTERFACE cxx_std_17 PRIVATE cxx_std_17)
-  target_compile_features(test_eki_client_parsing INTERFACE cxx_std_17 PRIVATE cxx_std_17)
   target_compile_features(test_mxa_brake_test_startup INTERFACE cxx_std_17 PRIVATE cxx_std_17)
 
   include(GoogleTest)
   gtest_discover_tests(test_iiqka2_message_builder)
-  gtest_discover_tests(test_eki_client_parsing)
+  gtest_discover_tests(test_iiqka2_robot_factory)
   gtest_discover_tests(test_mxa_brake_test_startup)
 endif()
 
@@ -133,7 +116,6 @@ install(EXPORT SdkExport NAMESPACE Kuka::
 
 install(FILES
     ${CMAKE_CURRENT_LIST_DIR}/cmake/kuka-external-control-sdk-iiqka2Config.cmake
-    ${CMAKE_CURRENT_LIST_DIR}/cmake/Findtinyxml2.cmake
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/kuka-external-control-sdk-iiqka2
 )
 
