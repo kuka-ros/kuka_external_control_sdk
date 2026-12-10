@@ -27,7 +27,7 @@ Robot::Robot(Configuration config)
   switch (config.installed_interface)
   {
     case Configuration::InstalledInterface::EKI_RSI:
-      throw std::runtime_error(
+      throw EkiInterfaceUnavailableError(
         "EKI is no longer provided by the KUKA Robot factory. Construct the EKI Robot from "
         "kuka_external_control_sdk_iiqka2_eki_rsi directly.");
     case Configuration::InstalledInterface::RSI_ONLY:

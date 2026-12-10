@@ -14,7 +14,6 @@
 
 #include <gtest/gtest.h>
 
-#include <stdexcept>
 #include <string>
 
 #include "kuka/external-control-sdk/kss/robot.h"
@@ -32,10 +31,11 @@ TEST(RobotFactory, LegacyNumericEkiSelectionReportsMigration)
     const Robot robot{config};
     FAIL() << "The KUKA factory accepted the legacy EKI interface";
   }
-  catch (const std::runtime_error & error)
+  catch (const EkiInterfaceUnavailableError & error)
   {
     EXPECT_NE(
-      std::string(error.what()).find("kuka_external_control_sdk_iiqka2_eki_rsi"), std::string::npos);
+      std::string(error.what()).find("kuka_external_control_sdk_iiqka2_eki_rsi"),
+      std::string::npos);
   }
 }
 

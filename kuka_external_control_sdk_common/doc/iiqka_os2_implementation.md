@@ -53,7 +53,7 @@ If you wish to look into the implementation, you may want to start with [`robot_
 
 ## Convenience Wrapper Class
 
-The `kuka::external::control::kss::Robot` wrapper selects `MXA_RSI` or `RSI_ONLY` from its configuration and forwards method calls to the selected implementation. The legacy `EKI_RSI` selection still has numeric value `2`, but the factory rejects it. For EKI, construct `kuka::external::control::kss::eki::Robot` directly from the [community EKI SDK package](https://github.com/kroshu/kuka-external-control-sdk/tree/master/kuka_external_control_sdk_iiqka2_eki_rsi).
+The `kuka::external::control::kss::Robot` wrapper selects `MXA_RSI` or `RSI_ONLY` from its configuration and forwards method calls to the selected implementation. The legacy `EKI_RSI` selection still has numeric value `2`, but the factory throws `kuka::external::control::kss::EkiInterfaceUnavailableError` for it. For EKI, construct `kuka::external::control::kss::eki::Robot` directly from the [community EKI SDK package](https://github.com/kroshu/kuka-external-control-sdk/tree/master/kuka_external_control_sdk_iiqka2_eki_rsi).
 
 If you wish to look into the implementation, you may want to start with [`robot.h`](../../kuka_external_control_sdk_iiqka2/include/kuka/external-control-sdk/kss/robot.h).
 
