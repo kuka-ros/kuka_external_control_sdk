@@ -96,9 +96,8 @@ before requesting new work. For non-blocking recovery, retry with
 A new operation clears the cancellation poll result without changing the result
 seen by callers already waiting on that cancellation.
 If a cancel times out after its order has been created, the client retains
-ownership of that order. Retrying cancellation resumes the same order, and
-`ResetRSI()` does not discard it while it awaits acknowledgment or command-slot
-release.
+ownership of that order. Retrying cancellation resumes the same order while it
+awaits acknowledgment or command-slot release.
 
 An mxA status handler can override `OnTelegramReceived()` to observe every
 valid-length telegram; this callback runs on the keep-alive thread and must not

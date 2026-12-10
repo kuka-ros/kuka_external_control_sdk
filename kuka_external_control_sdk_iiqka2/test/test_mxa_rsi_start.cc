@@ -233,7 +233,6 @@ TEST_F(MxaRsiStart, AppliesImpedanceBeforeStartingRsiWithRequestedSettings)
   EXPECT_EQ(client_.RequestRsiCancel().return_code, ReturnCode::ERROR);
   EXPECT_EQ(client_.RequestBrakeTest().return_code, ReturnCode::ERROR);
   EXPECT_EQ(client_.SetImpedance({30.0}, {0.6}).return_code, ReturnCode::ERROR);
-  client_.ResetRSI();
 
   Cycle();
   ASSERT_EQ(impedance_orders_.size(), 1u);
@@ -300,7 +299,9 @@ TEST_F(MxaRsiStart, SecondStartAfterCancelGetsANewCommand)
   StartRsi();
   Cycles(5);
   ASSERT_EQ(issued_.size(), 1u);
-  client_.ResetRSI();
+  ASSERT_EQ(client_.RequestRsiCancel().return_code, ReturnCode::OK);
+  Cycles(Client::kRsiCancelHoldCycles + 5);
+  ASSERT_TRUE(client_.IsRsiCancelled());
 
   StartRsi();
   Cycles(5);
@@ -627,7 +628,6 @@ TEST_F(MxaRsiStart, CancelIsRejectedWithoutDiscardingBrakeTestStartup)
   ASSERT_EQ(client_.RequestBrakeTest().return_code, kuka::external::control::ReturnCode::OK);
 
   EXPECT_EQ(client_.RequestRsiCancel().return_code, kuka::external::control::ReturnCode::ERROR);
-  client_.ResetRSI();
   EXPECT_FALSE(std::get<Client::DispatcherStartup>(client_.operation_).rsi_settings);
   EXPECT_EQ(client_.GetBrakeTestStatus().state, BrakeTestState::REQUESTED);
 
@@ -675,7 +675,6 @@ TEST_F(MxaRsiStart, DispatcherStartupErrorFinishesPendingBrakeTest)
   EXPECT_FALSE(group.AUTEXTCONTROL.MOVE_ENABLE);
   EXPECT_FALSE(group.AUTEXTCONTROL.DRIVESON);
   EXPECT_FALSE(group.AUTEXTCONTROL.DRIVESOFF);
-  client_.ResetRSI();
   EXPECT_EQ(client_.RequestBrakeTest().return_code, kuka::external::control::ReturnCode::ERROR);
   EXPECT_TRUE(CancelPending());
 
@@ -733,7 +732,10 @@ TEST_F(MxaRsiStart, FailedBrakeCleanupRequiresRecoveryBeforeNewWork)
   EXPECT_EQ(
     client_.StartRSI(ControlMode::JOINT_POSITION_CONTROL, CycleTime::RSI_4MS).return_code,
     kuka::external::control::ReturnCode::ERROR);
-  client_.ResetRSI();
+  wrapper.mxa_tech_function_s_.AXISGROUPIDX = kAxisGroup;
+  ASSERT_EQ(client_.RequestRsiCancel().return_code, ReturnCode::OK);
+  Cycles(Client::kRsiCancelHoldCycles + 5);
+  ASSERT_TRUE(client_.IsRsiCancelled());
   EXPECT_EQ(client_.RequestBrakeTest().return_code, kuka::external::control::ReturnCode::OK);
 }
 
@@ -836,8 +838,6 @@ TEST_F(MxaRsiStart, TimedOutCancelRetryKeepsThePublishedOrder)
   ASSERT_EQ(handler_->errors.size(), 1u);
   EXPECT_NE(handler_->errors.front().find("timed out"), std::string::npos);
 
-  client_.ResetRSI();
-  EXPECT_TRUE(std::holds_alternative<Client::RecoveryRequired>(client_.operation_));
   ASSERT_EQ(client_.RequestRsiCancel().return_code, ReturnCode::OK);
   EXPECT_NE(std::get<Client::Cancelling>(client_.operation_).operation, expired_request);
   EXPECT_EQ(std::get<Client::Cancelling>(client_.operation_).hold_cycles, 0);
@@ -1072,7 +1072,7 @@ TEST_F(MxaRsiStart, LinkLossDuringDispatcherWaitResetsBeforeStarting)
   EXPECT_TRUE(issued_.empty());
 }
 
-TEST_F(MxaRsiStart, ResetDuringPreStartCancelKeepsResetArmed)
+TEST_F(MxaRsiStart, CancelDuringPreStartCancelKeepsResetArmed)
 {
   auto & wrapper = client_.mxa_wrapper_;
   wrapper.mxa_init_._DONE = true;
@@ -1081,25 +1081,29 @@ TEST_F(MxaRsiStart, ResetDuringPreStartCancelKeepsResetArmed)
   Cycle();
   ASSERT_TRUE(wrapper.mxa_tech_function_s_.EXECUTECMD);
 
-  client_.ResetRSI();
+  ASSERT_EQ(client_.RequestRsiCancel().return_code, ReturnCode::OK);
   Cycle();
   EXPECT_FALSE(wrapper.mxa_tech_function_s_.EXECUTECMD);
   EXPECT_TRUE(client_.reset_before_start_);
 
+  Cycles(Client::kRsiCancelHoldCycles + 5);
+  ASSERT_TRUE(client_.IsRsiCancelled());
   StartRsi();
   Cycle();
   EXPECT_TRUE(wrapper.mxa_tech_function_s_.EXECUTECMD);
   EXPECT_TRUE(issued_.empty());
 }
 
-TEST_F(MxaRsiStart, ResetDuringDispatcherWaitKeepsResetArmed)
+TEST_F(MxaRsiStart, CancelDuringDispatcherWaitKeepsResetArmed)
 {
   client_.mxa_wrapper_.mxa_init_._DONE = true;
   client_.reset_before_start_ = true;
   StartRsi();
   ASSERT_TRUE(AdvanceToDispatcherWait());
 
-  client_.ResetRSI();
+  ASSERT_EQ(client_.RequestRsiCancel().return_code, ReturnCode::OK);
+  Cycles(Client::kRsiCancelHoldCycles + 5);
+  ASSERT_TRUE(client_.IsRsiCancelled());
   StartRsi();
   Cycle();
 

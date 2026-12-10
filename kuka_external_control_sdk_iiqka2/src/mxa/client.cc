@@ -182,7 +182,7 @@ Status Client::StartRSI(ControlMode control_mode, CycleTime cycle_time)
   }
   if (std::holds_alternative<RecoveryRequired>(operation_))
   {
-    return {ReturnCode::ERROR, "MXA recovery required; retry cancellation or reset first"};
+    return {ReturnCode::ERROR, "MXA recovery required; retry cancellation first"};
   }
 
   const RsiSettings settings{control_mode, cycle_time};
@@ -377,24 +377,6 @@ Status Client::SetImpedance(
   return result;
 }
 
-void Client::ResetRSI()
-{
-  std::lock_guard<std::mutex> lock(state_mutex_);
-  if (
-    BrakeTestActive() || std::holds_alternative<ApplyingImpedance>(operation_) ||
-    std::holds_alternative<Cancelling>(operation_))
-  {
-    return;
-  }
-  if (const auto * recovery = std::get_if<RecoveryRequired>(&operation_);
-      recovery && recovery->cancel_order_pending)
-  {
-    return;
-  }
-  AbandonDispatcherStartup();
-  operation_ = Idle{};
-}
-
 bool Client::BrakeTestActive() const
 {
   const auto * startup = std::get_if<DispatcherStartup>(&operation_);
@@ -433,7 +415,7 @@ Status Client::RequestBrakeTest()
   }
   if (std::holds_alternative<RecoveryRequired>(operation_))
   {
-    return {ReturnCode::ERROR, "MXA recovery required; retry cancellation or reset first"};
+    return {ReturnCode::ERROR, "MXA recovery required; retry cancellation first"};
   }
   if (BrakeTestActive())
   {

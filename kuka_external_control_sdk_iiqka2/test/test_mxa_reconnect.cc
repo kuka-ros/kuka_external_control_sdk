@@ -311,6 +311,13 @@ void StartRsi(Client & client)
   client.StartRSI(ControlMode::JOINT_POSITION_CONTROL, CycleTime::RSI_4MS);
 }
 
+void CancelRsi(Client & client, Link & link)
+{
+  ASSERT_EQ(client.RequestRsiCancel().return_code, ReturnCode::OK);
+  link.Cycles(Client::kRsiCancelHoldCycles + 10);
+  ASSERT_TRUE(client.IsRsiCancelled());
+}
+
 // As on hardware: RSI running, link drop, cancel once the link is back, a latched error
 void RunClientIntoTheStuckState(FakeKrc & krc)
 {
@@ -323,9 +330,7 @@ void RunClientIntoTheStuckState(FakeKrc & krc)
   ASSERT_EQ(krc.commands.back().tech_function, kTechFunctionStart);
 
   krc.DropLink();
-  client->RequestRsiCancel();
-  link.Cycles(Client::kRsiCancelHoldCycles + 10);
-  ASSERT_TRUE(client->IsRsiCancelled());
+  ASSERT_NO_FATAL_FAILURE(CancelRsi(*client, link));
   ASSERT_EQ(krc.commands.back().tech_function, kTechFunctionCancel);
 
   // As logged on hardware after a failed dispatcher start
@@ -441,7 +446,7 @@ TEST(MxaReconnect, StartAfterTheStuckClientRunsTheFullAutoStart)
     std::lock_guard<std::mutex> lock(client->state_mutex_);
     EXPECT_TRUE(std::holds_alternative<Client::RsiProgram>(client->operation_));
   }
-  client->ResetRSI();
+  CancelRsi(*client, link);
 }
 
 namespace
@@ -509,7 +514,7 @@ TEST(MxaCorrectionStop, FirstStartOfANewLinkResetsTheHaltedProgram)
   EXPECT_TRUE(krc.dispatcher_active);
   EXPECT_FALSE(krc.correction_stop);
   EXPECT_FALSE(ExtStartSent(krc));
-  client->ResetRSI();
+  CancelRsi(*client, link);
 }
 
 TEST(MxaCorrectionStop, StopMessageThatOutlivesTheConfirmIsResetOnce)
@@ -520,9 +525,7 @@ TEST(MxaCorrectionStop, StopMessageThatOutlivesTheConfirmIsResetOnce)
   Link link(*client, krc, 1);
   link.Cycles(kCyclesToStart);
   ASSERT_GE(RunStart(*client, link, krc).start_cycle, 0);
-  client->RequestRsiCancel();
-  link.Cycles(Client::kRsiCancelHoldCycles + 10);
-  ASSERT_TRUE(client->IsRsiCancelled());
+  ASSERT_NO_FATAL_FAILURE(CancelRsi(*client, link));
 
   // Raised with the link up, so nothing but the stuck confirm reveals it
   krc.StopByCorrection();
@@ -541,7 +544,7 @@ TEST(MxaCorrectionStop, StopMessageThatOutlivesTheConfirmIsResetOnce)
   EXPECT_EQ(cancels, 1);
   EXPECT_TRUE(krc.dispatcher_active);
   EXPECT_FALSE(ExtStartSent(krc));
-  client->ResetRSI();
+  CancelRsi(*client, link);
 }
 
 TEST(MxaCorrectionStop, LostLinkArmsAResetBeforeTheNextStart)
@@ -591,7 +594,9 @@ TEST(MxaOrderIds, ReconnectInTheSameProcessDoesNotReuseAnAbortedOrder)
     link.Cycles(kCyclesToStart);
     ASSERT_GE(RunStart(*client, link, krc).start_cycle, 0);
     krc.StopByCorrection();
-    client->ResetRSI();
+    // Simulate the old client disappearing without a graceful cancellation.
+    client->stop_requested_ = true;
+    client->keep_alive_thread_.join();
   }
   const int aborted = LastOrderId(krc);
   ASSERT_FALSE(krc.rsi_running);
@@ -603,7 +608,7 @@ TEST(MxaOrderIds, ReconnectInTheSameProcessDoesNotReuseAnAbortedOrder)
 
   ASSERT_GE(result.start_cycle, 0) << "the RSI start never ran";
   EXPECT_GT(LastOrderId(krc), aborted);
-  client->ResetRSI();
+  CancelRsi(*client, link);
 }
 
 TEST(MxaOrderIds, ReturnedStatesDoNotChangeTheClientCounter)
@@ -633,7 +638,7 @@ TEST(MxaOrderIds, PreservedCounterWraps)
   ASSERT_GE(result.start_cycle, 0);
   EXPECT_EQ(krc.commands.front().order_id, 2147483646);
   EXPECT_EQ(LastOrderId(krc), static_cast<int>(krc.commands.size()) - 1);
-  client->ResetRSI();
+  CancelRsi(*client, link);
 }
 
 // Built over dirty memory, as a Client on a reused heap block is

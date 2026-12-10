@@ -59,7 +59,7 @@ public:
 
   // Starts cancellation on the keep-alive thread and returns at once. Poll
   // IsRsiCancelled; terminal errors are reported through EventHandler::OnError.
-  // Retry cancellation or call ResetRSI after handling an error.
+  // Retry cancellation after handling an error.
   Status RequestRsiCancel();
 
   // True once the requested cancel is done and the client is reset
@@ -67,10 +67,6 @@ public:
 
   // Sends per-axis impedance to the KRC while the mxA client is connected and idle.
   Status SetImpedance(const std::vector<double> & stiffness, const std::vector<double> & damping);
-
-  // Clear the local RSI state or acknowledge a recovery error. Does not interrupt a brake test,
-  // impedance setup, a cancellation in progress, or recovery of an unacknowledged cancel order.
-  void ResetRSI();
 
   // Turn on drives
   void TurnOnDrives();
