@@ -37,14 +37,6 @@ Status Robot::Setup()
 
 Status Robot::StartControlling(kuka::external::control::ControlMode control_mode)
 {
-  const auto brake_test_state = client_.GetBrakeTestStatus().state;
-  if (
-    brake_test_state == BrakeTestState::REQUESTED ||
-    brake_test_state == BrakeTestState::PREPARING || brake_test_state == BrakeTestState::RUNNING)
-  {
-    return {ReturnCode::ERROR, "Cannot start RSI while a brake test is pending or running"};
-  }
-
   Status start_rsi_ret = client_.StartRSI(control_mode, cycle_time_);
   if (start_rsi_ret.return_code == ReturnCode::OK || start_rsi_ret.return_code == ReturnCode::WARN)
   {
@@ -149,14 +141,7 @@ Status Robot::RegisterStatusResponseHandler(std::unique_ptr<IStatusUpdateHandler
   return client_.RegisterStatusUpdateHandler(std::move(handler));
 }
 
-Status Robot::RequestBrakeTest()
-{
-  if (rsi_running_ && !client_.IsRsiCancelled())
-  {
-    return {ReturnCode::ERROR, "Cannot request a brake test while RSI is running"};
-  }
-  return client_.RequestBrakeTest();
-}
+Status Robot::RequestBrakeTest() { return client_.RequestBrakeTest(); }
 
 void Robot::ResetBrakeTestStatus() { client_.ResetBrakeTestStatus(); }
 
