@@ -83,7 +83,7 @@ TEST(MxaTelegramHook, StampsEveryTelegram)
   const uint8_t oversized[kTelegramSize + 1] = {};
   for (int i = 0; i < kTelegrams; i++)
   {
-    ASSERT_EQ(sender.Send(telegram, kTelegramSize - 1), Publisher::ErrorCode::kSuccess);
+    ASSERT_EQ(sender.Send(telegram, kTelegramSize - 3), Publisher::ErrorCode::kSuccess);
     ASSERT_EQ(sender.Send(oversized, sizeof(oversized)), Publisher::ErrorCode::kSuccess);
     ASSERT_EQ(sender.Send(telegram, kTelegramSize), Publisher::ErrorCode::kSuccess);
   }

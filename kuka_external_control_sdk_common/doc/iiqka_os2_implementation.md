@@ -103,7 +103,8 @@ while its pre-start cancel still owns the command slot, recovery also resumes
 that order.
 
 An mxA status handler can override `OnTelegramReceived()` to observe every
-valid-length telegram; this callback runs on the keep-alive thread and must not
+valid-length telegram (254 bytes, optionally padded up to 256); this callback
+runs on the keep-alive thread and must not
 block or throw. Invalid-length datagrams do not refresh the link or status.
 Drive on/off requests are applied on the next valid keep-alive cycle; if both
 are requested before that cycle, the latest request wins. An explicit drive-off

@@ -232,6 +232,8 @@ private:
   //------------------------------
 
   // Byte arrays for the communication
+  // Controller telegrams contain 254 bytes; some peers pad them to 256.
+  static constexpr int kMXAMinTelegramSize = 254;
   static constexpr int kMXABufferSize = 256;
   PLCIEC::BYTE read_buffer_[kMXABufferSize];
   PLCIEC::BYTE write_buffer_[kMXABufferSize];

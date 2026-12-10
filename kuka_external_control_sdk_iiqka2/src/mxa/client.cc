@@ -625,9 +625,10 @@ bool Client::ReceiveTelegram(int tick, bool & connected)
          udp_subscriber_->WaitForAndReceive(remaining) == Subscriber::ErrorCode::kSuccess)
   {
     const auto [data, size] = udp_subscriber_->GetMessage();
-    if (size == sizeof(read_buffer_))
+    if (size >= kMXAMinTelegramSize && size <= sizeof(read_buffer_))
     {
-      std::memcpy(read_buffer_, data, sizeof(read_buffer_));
+      std::memset(read_buffer_, 0, sizeof(read_buffer_));
+      std::memcpy(read_buffer_, data, size);
       if (status_update_handler_ != nullptr)
       {
         status_update_handler_->OnTelegramReceived();

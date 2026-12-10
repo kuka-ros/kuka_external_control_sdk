@@ -372,7 +372,8 @@ TEST(MxaRsiSession, ExpiredPreparationPreservesInitialPositions)
     using Robot::initial_motion_state_;
     using Robot::Robot;
   };
-  using namespace kuka::external::control::kss;
+  using kuka::external::control::kss::Configuration;
+  using kuka::external::control::kss::JointConfiguration;
   Configuration config;
   config.dof = 1;
   config.joint_configs.emplace_back("A1", JointConfiguration::Type::REVOLUTE, false);
@@ -443,6 +444,37 @@ TEST_F(MxaRsiStart, ReceiveTimeoutOnlyDisconnectsAnAnnouncedConnection)
   mxAWrapper::VersionResult version;
   client_.ProcessMxaCycle(version);
   EXPECT_EQ(events->connects, 1);
+}
+
+TEST_F(MxaRsiStart, AcceptsControllerTelegramAndClearsUnusedPadding)
+{
+  using os::core::udp::communication::Socket;
+  using os::core::udp::communication::SocketAddress;
+  using os::core::udp::communication::Subscriber;
+  ASSERT_EQ(client_.udp_subscriber_->Setup(), Subscriber::ErrorCode::kSuccess);
+  Socket sender;
+  ASSERT_GE(sender.Map(0), 0);
+  const SocketAddress address("127.0.0.1", client_port_);
+
+  uint8_t telegram[Client::kMXABufferSize] = {};
+  telegram[253] = 42;
+  telegram[254] = 43;
+  telegram[255] = 44;
+  bool connected = false;
+  ASSERT_EQ(sender.SendTo(address, telegram, sizeof(telegram)), sizeof(telegram));
+  ASSERT_TRUE(client_.ReceiveTelegram(1, connected));
+  EXPECT_EQ(client_.read_buffer_[255], 44);
+
+  ASSERT_EQ(sender.SendTo(address, telegram, 254), 254);
+  ASSERT_TRUE(client_.ReceiveTelegram(1, connected));
+  EXPECT_EQ(client_.read_buffer_[253], 42);
+  EXPECT_EQ(client_.read_buffer_[254], 0);
+  EXPECT_EQ(client_.read_buffer_[255], 0);
+
+  ASSERT_EQ(sender.SendTo(address, telegram, 255), 255);
+  ASSERT_TRUE(client_.ReceiveTelegram(1, connected));
+  EXPECT_EQ(client_.read_buffer_[254], 43);
+  EXPECT_EQ(client_.read_buffer_[255], 0);
 }
 
 TEST_F(MxaRsiStart, AbortedCancelEndsWithRecoveryRequired)
