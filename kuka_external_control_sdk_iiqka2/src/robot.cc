@@ -13,7 +13,9 @@
 // limitations under the License.
 
 #include "kuka/external-control-sdk/kss/robot.h"
-#include "kuka/external-control-sdk/kss/eki/robot_interface.h"
+
+#include <stdexcept>
+
 #include "kuka/external-control-sdk/kss/mxa/robot_interface.h"
 #include "kuka/external-control-sdk/kss/rsi/robot_interface.h"
 
@@ -25,8 +27,9 @@ Robot::Robot(Configuration config)
   switch (config.installed_interface)
   {
     case Configuration::InstalledInterface::EKI_RSI:
-      installed_interface_ = std::make_unique<kuka::external::control::kss::eki::Robot>(config);
-      break;
+      throw std::runtime_error(
+        "EKI is no longer provided by the KUKA Robot factory. Construct the EKI Robot from "
+        "kuka_external_control_sdk_iiqka2_eki_rsi directly.");
     case Configuration::InstalledInterface::RSI_ONLY:
       installed_interface_ = std::make_unique<kuka::external::control::kss::rsi::Robot>(config);
       break;
@@ -35,7 +38,7 @@ Robot::Robot(Configuration config)
       break;
     default:
       throw std::runtime_error(
-        "Configuration contains invalid interface, please choose between EKI, MXA or plain RSI.");
+        "Configuration contains invalid interface, please choose between MXA and plain RSI.");
   };
 }
 
