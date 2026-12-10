@@ -143,6 +143,63 @@ void Client::SetToCancelled()
   cancel_finished_cv_.notify_one();
 }
 
+Status Client::SetImpedance(
+  const std::vector<double> & stiffness, const std::vector<double> & damping)
+{
+  if (rsi_started_)
+  {
+    return {ReturnCode::ERROR, "Cannot set impedance while RSI is active"};
+  }
+
+  if (stiffness.size() != damping.size() || stiffness.empty())
+  {
+    return {ReturnCode::ERROR, "Stiffness and damping must be non-empty and of equal size"};
+  }
+
+  {
+    std::unique_lock<std::mutex> impedance_lock(set_impedance_mutex_);
+    if (set_impedance_requested_ || set_impedance_finished_)
+    {
+      return {ReturnCode::ERROR, "Another impedance request is in progress"};
+    }
+    if (!impedance_connected_ || stop_requested_)
+    {
+      return {ReturnCode::ERROR, "Cannot set impedance while mxA is disconnected"};
+    }
+
+    impedance_stiffness_.assign(stiffness.begin(), stiffness.end());
+    impedance_damping_.assign(damping.begin(), damping.end());
+    set_impedance_error_code_ = 0;
+    set_impedance_requested_ = true;
+
+    if (!set_impedance_finished_cv_.wait_for(
+          impedance_lock, kImpedanceTimeout, [this] { return set_impedance_finished_; }))
+    {
+      set_impedance_requested_ = false;
+      impedance_reset_pending_ = true;
+      return {ReturnCode::TIMEOUT, "Timed out waiting for mxA impedance acknowledgement"};
+    }
+
+    set_impedance_finished_ = false;
+    if (set_impedance_result_ == ReturnCode::OK)
+    {
+      return {ReturnCode::OK, "Impedance set"};
+    }
+    if (set_impedance_result_ == ReturnCode::TIMEOUT)
+    {
+      return {ReturnCode::TIMEOUT, "Lost mxA connection while setting impedance"};
+    }
+    if (set_impedance_error_code_ != 0)
+    {
+      const auto message =
+        "mxA impedance TechFunction 4 failed with ID: " + std::to_string(set_impedance_error_code_);
+      return {ReturnCode::ERROR, message.c_str()};
+    }
+  }
+
+  return {ReturnCode::ERROR, "Failed to set impedance"};
+}
+
 void Client::ResetRSI()
 {
   rsi_started_ = false;
@@ -311,6 +368,44 @@ void Client::UpdateBrakeTestStatus(
   brake_test_status_.compare_exchange_strong(previous_status, status);
 }
 
+bool Client::ProcessImpedance(bool connected)
+{
+  std::lock_guard<std::mutex> lock(set_impedance_mutex_);
+  impedance_connected_ = connected;
+  bool reset = false;
+  if (!connected || impedance_reset_pending_)
+  {
+    reset = mxa_wrapper_.resetImpedanceCommand();
+    impedance_reset_pending_ = false;
+  }
+  if (!set_impedance_requested_)
+  {
+    return reset;
+  }
+
+  if (connected)
+  {
+    const auto result = mxa_wrapper_.setImpedance(
+      impedance_stiffness_.data(), impedance_damping_.data(),
+      static_cast<int>(impedance_stiffness_.size()));
+    if (result.block_state != BLOCKSTATE::DONE && result.block_state != BLOCKSTATE::ERROR)
+    {
+      return reset;
+    }
+    set_impedance_result_ =
+      result.block_state == BLOCKSTATE::DONE ? ReturnCode::OK : ReturnCode::ERROR;
+    set_impedance_error_code_ = result.error_code;
+  }
+  else
+  {
+    set_impedance_result_ = ReturnCode::TIMEOUT;
+  }
+  set_impedance_finished_ = true;
+  set_impedance_requested_ = false;
+  set_impedance_finished_cv_.notify_one();
+  return reset;
+}
+
 void Client::StartKeepAliveThread()
 {
   keep_alive_thread_ = std::thread(
@@ -340,6 +435,10 @@ void Client::StartKeepAliveThread()
           // Mark MXA UDP timeout as an error except in the first ticks, since
           // that always occurs
           connected = false;
+          if (ProcessImpedance(false))
+          {
+            mxa_wrapper_.setmxAInput(write_buffer_);
+          }
           event_handler_->OnError("Keep-alive thread: UDP subscriber receive timed out");
         }
         if (connected)
@@ -425,11 +524,15 @@ void Client::StartKeepAliveThread()
             }
           }
 
+          // The impedance TechFunction runs in parallel without the robot interpreter.
+          ProcessImpedance(true);
+
           // Call program starting RSI
           if (mxa_wrapper_.isServerActive() && start_rsi_)
           {
-            auto process_rsi_res = mxa_wrapper_.processRSI(
-              static_cast<int>(control_mode_), static_cast<int>(cycle_time_));
+            const auto control_mode = static_cast<int>(control_mode_);
+            const auto cycle_time = static_cast<int>(cycle_time_);
+            const auto process_rsi_res = mxa_wrapper_.processRSI(control_mode, cycle_time);
             if (
               process_rsi_res.block_state == BLOCKSTATE::ACTIVE && !rsi_started_notification_sent_)
             {
@@ -439,6 +542,14 @@ void Client::StartKeepAliveThread()
             if (process_rsi_res.block_state == BLOCKSTATE::DONE)
             {
               start_rsi_ = false;
+            }
+            else if (process_rsi_res.block_state == BLOCKSTATE::ERROR)
+            {
+              start_rsi_ = false;
+              event_handler_->OnError(
+                "mxA RSI startup TechFunction 2 failed with ID: " +
+                std::to_string(process_rsi_res.error_code) + " (Int1=" +
+                std::to_string(control_mode) + ", Int2=" + std::to_string(cycle_time) + ")");
             }
           }
           // ----------------------------------------------------------------------------
@@ -488,6 +599,8 @@ void Client::StartKeepAliveThread()
           tick++;
         }
       }
+
+      ProcessImpedance(false);
     });
 }
 

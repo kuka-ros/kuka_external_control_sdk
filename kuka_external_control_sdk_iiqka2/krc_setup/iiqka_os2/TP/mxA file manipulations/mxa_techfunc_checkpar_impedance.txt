@@ -1,0 +1,7 @@
+      case 4 ; Set axis impedance
+         SWITCH gMxA_CmdQ_Int1[CommandQueueIndex]
+            CASE 2,4,6,8,10,12
+               bValuesOK = TRUE
+            DEFAULT
+               bValuesOK = FALSE
+         ENDSWITCH
