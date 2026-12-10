@@ -398,8 +398,7 @@ void Client::ResetRSI()
 bool Client::BrakeTestActive() const
 {
   const auto * startup = std::get_if<DispatcherStartup>(&operation_);
-  return std::holds_alternative<BrakeTesting>(operation_) ||
-         (startup && !startup->rsi_settings);
+  return std::holds_alternative<BrakeTesting>(operation_) || (startup && !startup->rsi_settings);
 }
 
 void Client::TurnOnDrives() { drive_request_ = DriveRequest::ON; }
@@ -944,9 +943,9 @@ Client::OperationUpdate Client::AdvanceRsiProgram(RsiProgram & program)
     update.rsi_stopped = result.block_state == BLOCKSTATE::ABORTED;
     if (result.block_state == BLOCKSTATE::ERROR)
     {
-      update.rsi_error = "mxA RSI TechFunction 2 failed with ID: " +
-                         std::to_string(result.error_code) + " (Int1=" +
-                         std::to_string(control_mode) + ", Int2=" + std::to_string(cycle_time) + ")";
+      update.rsi_error =
+        "mxA RSI TechFunction 2 failed with ID: " + std::to_string(result.error_code) +
+        " (Int1=" + std::to_string(control_mode) + ", Int2=" + std::to_string(cycle_time) + ")";
     }
   }
   return update;
