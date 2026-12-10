@@ -37,17 +37,12 @@ Status Robot::Setup()
 
 Status Robot::StartControlling(kuka::external::control::ControlMode control_mode)
 {
-  Status start_rsi_ret = client_.StartRSI(control_mode, cycle_time_);
-  if (start_rsi_ret.return_code == ReturnCode::OK || start_rsi_ret.return_code == ReturnCode::WARN)
-  {
-    rsi_running_ = true;
-  }
-  return start_rsi_ret;
+  return client_.StartRSI(control_mode, cycle_time_);
 }
 
 Status Robot::StopControlling()
 {
-  if (!rsi_running_)
+  if (!client_.RsiStopRequired())
   {
     return {ReturnCode::WARN, "Control already stopped"};
   }
@@ -64,25 +59,9 @@ Status Robot::StopControlling()
            : Status{ReturnCode::WARN, rsi_stop_ret.message};
 }
 
-Status Robot::CancelRsiProgram()
-{
-  Status cancel_rsi_ret = client_.CancelRSI();
-  if (cancel_rsi_ret.return_code == ReturnCode::OK)
-  {
-    rsi_running_ = false;
-  }
-  return cancel_rsi_ret;
-}
+Status Robot::CancelRsiProgram() { return client_.CancelRSI(); }
 
-Status Robot::RequestRsiProgramCancel()
-{
-  Status cancel_rsi_ret = client_.RequestRsiCancel();
-  if (cancel_rsi_ret.return_code == ReturnCode::OK)
-  {
-    rsi_running_ = false;
-  }
-  return cancel_rsi_ret;
-}
+Status Robot::RequestRsiProgramCancel() { return client_.RequestRsiCancel(); }
 
 bool Robot::IsRsiProgramCancelled() const { return client_.IsRsiCancelled(); }
 

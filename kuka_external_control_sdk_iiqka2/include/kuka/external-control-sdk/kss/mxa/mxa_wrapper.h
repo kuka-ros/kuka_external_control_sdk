@@ -109,11 +109,12 @@ public:
   {
     mxa_init_.OnCycle();
 
-    if (!mxa_aut_ext_.PERI_RDY)
+    if (!drive_off_needs_output_ && !KRC_AXISGROUPREFARR[DEFAULT_AXISGROUP_ID].AUTEXTSTATE.PERI_RDY)
     {
       mxa_aut_ext_.DRIVES_OFF = true;
     }
     mxa_aut_ext_.OnCycle();
+    drive_off_needs_output_ = false;
 
     // Set constant override
     mxa_set_override_.OVERRIDE = 100;
@@ -183,6 +184,12 @@ public:
   bool cancelCommandPending() const
   {
     return mxa_tech_function_s_.EXECUTECMD && mxa_tech_function_s_.ORDERID != 0;
+  }
+
+  bool cancelOwnsCommandSlot() const
+  {
+    const auto & command = KRC_AXISGROUPREFARR[DEFAULT_AXISGROUP_ID].COMMAND;
+    return cancelCommandPending() && command.ORDERID == mxa_tech_function_s_.ORDERID;
   }
 
   bool commandSlotOccupied() const
@@ -524,6 +531,7 @@ public:
   {
     mxa_aut_ext_.DRIVES_ON = false;
     mxa_aut_ext_.DRIVES_OFF = false;
+    drive_off_needs_output_ = true;
   }
 
   void moveDisableAndDrivesOff()
@@ -531,6 +539,7 @@ public:
     moveDisable();
     drivesOff();
     mxa_aut_ext_.OnCycle();
+    drive_off_needs_output_ = false;
     // The block only sets this output; discard any drive-on request from earlier in the cycle.
     KRC_AXISGROUPREFARR[DEFAULT_AXISGROUP_ID].AUTEXTCONTROL.DRIVESON = false;
   }
@@ -539,9 +548,11 @@ public:
   {
     mxa_aut_ext_.DRIVES_ON = true;
     mxa_aut_ext_.DRIVES_OFF = true;
+    drive_off_needs_output_ = false;
   }
 
 private:
+  bool drive_off_needs_output_ = false;
   KRC_READAXISGROUP krc_read_;
   KRC_WRITEAXISGROUP krc_write_;
   KRC_INITIALIZE mxa_init_;

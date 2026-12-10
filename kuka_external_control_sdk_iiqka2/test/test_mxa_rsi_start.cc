@@ -201,7 +201,8 @@ protected:
     state_return.SR_STATE = state;
   }
 
-  Client client_{"127.0.0.1", GetEphemeralUdpPort()};
+  const int client_port_ = GetEphemeralUdpPort();
+  Client client_{"127.0.0.1", client_port_};
   RecordingEventHandler * handler_ = nullptr;
   std::vector<int> issued_;
   std::vector<int> cancels_;
@@ -389,8 +390,12 @@ TEST_F(MxaRsiStart, ReceiveTimeoutOnlyDisconnectsAnAnnouncedConnection)
 {
   struct ConnectionEvents : kuka::external::control::kss::IEventHandlerExtension
   {
-    void OnConnected(const kuka::external::control::kss::InitializationData &) override {}
+    void OnConnected(const kuka::external::control::kss::InitializationData &) override
+    {
+      ++connects;
+    }
     void OnDisconnected() override { ++disconnects; }
+    int connects = 0;
     int disconnects = 0;
   };
   auto extension = std::make_unique<ConnectionEvents>();
@@ -398,15 +403,46 @@ TEST_F(MxaRsiStart, ReceiveTimeoutOnlyDisconnectsAnAnnouncedConnection)
   client_.RegisterEventHandlerExtension(std::move(extension));
   using os::core::udp::communication::Subscriber;
   ASSERT_EQ(client_.udp_subscriber_->Setup(), Subscriber::ErrorCode::kSuccess);
-  const auto tick = Client::kInitTimeoutTicks + 1;
+  const auto grace_tick = Client::kInitTimeoutTicks;
 
-  EXPECT_FALSE(client_.ReceiveTelegram(tick, true));
+  bool connected = true;
+  EXPECT_FALSE(client_.ReceiveTelegram(grace_tick + 1, connected));
   EXPECT_EQ(events->disconnects, 0);
 
+  using os::core::udp::communication::Socket;
+  using os::core::udp::communication::SocketAddress;
+  Socket sender;
+  ASSERT_GE(sender.Map(0), 0);
+  const SocketAddress address("127.0.0.1", client_port_);
+  uint8_t invalid = 0;
+  ASSERT_EQ(sender.SendTo(address, &invalid, sizeof(invalid)), 1);
+
+  connected = true;
   client_.connected_notification_sent_ = true;
-  EXPECT_FALSE(client_.ReceiveTelegram(tick, true));
+  client_.reset_before_start_ = false;
+  EXPECT_FALSE(client_.ReceiveTelegram(grace_tick, connected));
+  EXPECT_TRUE(connected);
+  EXPECT_EQ(events->disconnects, 0);
+  EXPECT_FALSE(client_.reset_before_start_);
+  EXPECT_FALSE(client_.ReceiveTelegram(grace_tick + 1, connected));
+  EXPECT_FALSE(connected);
   EXPECT_EQ(events->disconnects, 1);
   EXPECT_FALSE(client_.connected_notification_sent_);
+  EXPECT_TRUE(client_.reset_before_start_);
+
+  uint8_t valid[Client::kMXABufferSize] = {};
+  ASSERT_EQ(sender.SendTo(address, &invalid, sizeof(invalid)), 1);
+  ASSERT_EQ(sender.SendTo(address, valid, sizeof(valid)), sizeof(valid));
+  EXPECT_TRUE(client_.ReceiveTelegram(grace_tick + 2, connected));
+  EXPECT_TRUE(connected);
+  client_.mxa_wrapper_.mxACycle();
+  auto & group = KRC_AXISGROUPREFARR[kAxisGroup];
+  ASSERT_NE(group.COMMAND.ORDERID, 0);
+  group.CMDSTATE.ORDERIDRET = group.COMMAND.ORDERID;
+  group.CMDSTATE.CMDIDRET = group.COMMAND.COMMANDID;
+  mxAWrapper::VersionResult version;
+  client_.ProcessMxaCycle(version);
+  EXPECT_EQ(events->connects, 1);
 }
 
 TEST_F(MxaRsiStart, AbortedCancelEndsWithRecoveryRequired)
@@ -424,7 +460,7 @@ TEST_F(MxaRsiStart, AbortedCancelEndsWithRecoveryRequired)
   EXPECT_NE(handler_->errors.front().find("aborted"), std::string::npos);
 }
 
-TEST_F(MxaRsiStart, OccupiedCommandSlotPreventsStartupAfterReset)
+TEST_F(MxaRsiStart, StartupTimeoutPreservesPublishedCancelForRecovery)
 {
   auto & group = KRC_AXISGROUPREFARR[kAxisGroup];
   group.AUTEXTSTATE.PRO_ACT = false;
@@ -443,6 +479,21 @@ TEST_F(MxaRsiStart, OccupiedCommandSlotPreventsStartupAfterReset)
   EXPECT_TRUE(std::holds_alternative<Client::RecoveryRequired>(client_.operation_));
   ASSERT_EQ(handler_->errors.size(), 1u);
   EXPECT_NE(handler_->errors.front().find("command slot"), std::string::npos);
+
+  const auto published_order = cancels_.front();
+  EXPECT_EQ(
+    client_.StartRSI(ControlMode::JOINT_POSITION_CONTROL, CycleTime::RSI_4MS).return_code,
+    ReturnCode::ERROR);
+  ASSERT_EQ(client_.RequestRsiCancel().return_code, ReturnCode::OK);
+  Cycles(Client::kRsiCancelHoldCycles + 2);
+  EXPECT_EQ(cancels_.size(), 1u);
+  EXPECT_EQ(group.LASTORDERID, published_order);
+  EXPECT_EQ(group.COMMAND.ORDERID, published_order);
+
+  group.CMDSTATE.ORDERIDRET = published_order;
+  group.CMDSTATE.CMDIDRET = kTechFunctionCmdId;
+  Cycle();
+  EXPECT_TRUE(client_.IsRsiCancelled());
 }
 
 TEST_F(MxaRsiStart, CancelStopsAPendingStart)
@@ -705,7 +756,8 @@ TEST_F(MxaRsiStart, BrakeCleanupStaysPendingAcrossLinkLoss)
 
   using Subscriber = os::core::udp::communication::Subscriber;
   ASSERT_EQ(client_.udp_subscriber_->Setup(), Subscriber::ErrorCode::kSuccess);
-  EXPECT_FALSE(client_.ReceiveTelegram(Client::kInitTimeoutTicks + 1, true));
+  bool connected = true;
+  EXPECT_FALSE(client_.ReceiveTelegram(Client::kInitTimeoutTicks + 1, connected));
   EXPECT_TRUE(CancelPending());
   EXPECT_FALSE(client_.IsRsiCancelled());
   EXPECT_TRUE(cancels_.empty());
@@ -759,7 +811,9 @@ TEST_F(MxaRsiStart, BlockingCancelKeepsItsResultWhenNewWorkStarts)
   if (cancel_requested)
   {
     Cycles(Client::kRsiCancelHoldCycles + 5);
-    start_result = client_.RequestBrakeTest().return_code;
+    EXPECT_FALSE(client_.RsiStopRequired());
+    start_result =
+      client_.StartRSI(ControlMode::JOINT_POSITION_CONTROL, CycleTime::RSI_4MS).return_code;
   }
   cancel.join();
 
@@ -768,6 +822,7 @@ TEST_F(MxaRsiStart, BlockingCancelKeepsItsResultWhenNewWorkStarts)
   EXPECT_EQ(cancel_result, ReturnCode::OK);
   EXPECT_EQ(cancels_.size(), 1u);
   EXPECT_FALSE(client_.IsRsiCancelled());
+  EXPECT_TRUE(client_.RsiStopRequired());
 }
 
 TEST_F(MxaRsiStart, DoneEndsTheStart)
@@ -829,7 +884,7 @@ TEST_F(MxaRsiStart, TimedOutCancelRetryKeepsThePublishedOrder)
   const auto expired_request = pending.operation;
   pending.deadline = std::chrono::steady_clock::now();
 
-  client_.AdvanceOperation(false);
+  Cycle();
   ASSERT_TRUE(std::holds_alternative<Client::RecoveryRequired>(client_.operation_));
   EXPECT_FALSE(client_.IsRsiCancelled());
   EXPECT_TRUE(client_.mxa_wrapper_.mxa_tech_function_s_.EXECUTECMD);
@@ -893,6 +948,33 @@ TEST_F(MxaRsiStart, TimedOutUnpublishedCancelRetriesAfterSlotRelease)
   EXPECT_TRUE(client_.IsRsiCancelled());
 }
 
+TEST_F(MxaRsiStart, ReconnectPreservesPreStartCancelAcrossDeferredCleanup)
+{
+  auto & group = KRC_AXISGROUPREFARR[kAxisGroup];
+  group.AUTEXTSTATE.PRO_ACT = false;
+  client_.mxa_wrapper_.mxa_init_._DONE = true;
+  client_.reset_before_start_ = true;
+  acknowledge_commands_ = false;
+  StartRsi();
+  Cycle();
+  ASSERT_EQ(cancels_.size(), 1u);
+  const auto order = cancels_.front();
+
+  ASSERT_EQ(client_.RequestRsiCancel().return_code, ReturnCode::OK);
+  std::get<Client::Cancelling>(client_.operation_).deadline = std::chrono::steady_clock::now();
+  client_.AdvanceOperation(false);
+  ASSERT_TRUE(std::holds_alternative<Client::RecoveryRequired>(client_.operation_));
+  ASSERT_EQ(client_.RequestRsiCancel().return_code, ReturnCode::OK);
+  Cycles(Client::kRsiCancelHoldCycles + 2);
+  EXPECT_EQ(group.COMMAND.ORDERID, order);
+  EXPECT_EQ(group.LASTORDERID, order);
+
+  group.CMDSTATE.ORDERIDRET = order;
+  group.CMDSTATE.CMDIDRET = kTechFunctionCmdId;
+  Cycle();
+  EXPECT_TRUE(client_.IsRsiCancelled());
+}
+
 TEST_F(MxaRsiStart, KeepAliveAppliesTheLatestDriveRequest)
 {
   auto & drives_on = client_.mxa_wrapper_.mxa_aut_ext_.DRIVES_ON;
@@ -906,6 +988,29 @@ TEST_F(MxaRsiStart, KeepAliveAppliesTheLatestDriveRequest)
   EXPECT_TRUE(drives_on);
   client_.ApplyDriveRequest();
   EXPECT_FALSE(drives_on);
+}
+
+TEST_F(MxaRsiStart, DriveOffReachesTelegramAsDrivesBecomeReady)
+{
+  auto & group = KRC_AXISGROUPREFARR[kAxisGroup];
+  auto & wrapper = client_.mxa_wrapper_;
+  wrapper.mxa_init_._DONE = true;
+  group.AUTEXTSTATE.PERI_RDY = false;
+  wrapper.mxACycle();
+  ASSERT_FALSE(wrapper.drivesPowered());
+
+  client_.TurnOffDrives();
+  group.AUTEXTSTATE.PERI_RDY = true;
+  client_.ApplyDriveRequest();
+  wrapper.mxACycle();
+  wrapper.setmxAInput(client_.write_buffer_);
+  EXPECT_TRUE(wrapper.drivesPowered());
+  EXPECT_EQ(client_.write_buffer_[1] & (1u << 5), 0);
+
+  group.AUTEXTSTATE.PERI_RDY = false;
+  wrapper.mxACycle();
+  wrapper.setmxAInput(client_.write_buffer_);
+  EXPECT_NE(client_.write_buffer_[1] & (1u << 5), 0);
 }
 
 TEST_F(MxaRsiStart, StopMessageIsReadFromTheAutomaticExternalState)

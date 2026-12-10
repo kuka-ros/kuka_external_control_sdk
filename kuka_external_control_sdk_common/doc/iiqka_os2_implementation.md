@@ -62,8 +62,9 @@ timeout is reported as `ERROR` with SDK error code `-1` (dispatcher still
 active) or `-2` (command slot still occupied) and runs brake-test cleanup.
 
 After the SDK has notified a handler with `OnConnected()`, a receive timeout
-triggers `OnDisconnected()`. The next initialized receive cycle reports
-`OnConnected()` again. `move_enable_sent_` reports the bit in the last
+after the startup grace period triggers `OnDisconnected()`, even if an earlier
+receive in the grace period contained only invalid datagrams. The next
+initialized receive cycle reports `OnConnected()` again. `move_enable_sent_` reports the bit in the last
 successful local UDP send, not receipt by the controller.
 
 If `KRC_AUTOSTART` remains in its stop-message confirmation state for 125 keep-alive
@@ -97,13 +98,17 @@ A new operation clears the cancellation poll result without changing the result
 seen by callers already waiting on that cancellation.
 If a cancel times out after its order has been created, the client retains
 ownership of that order. Retrying cancellation resumes the same order while it
-awaits acknowledgment or command-slot release.
+awaits acknowledgment or command-slot release. If dispatcher startup times out
+while its pre-start cancel still owns the command slot, recovery also resumes
+that order.
 
 An mxA status handler can override `OnTelegramReceived()` to observe every
 valid-length telegram; this callback runs on the keep-alive thread and must not
 block or throw. Invalid-length datagrams do not refresh the link or status.
 Drive on/off requests are applied on the next valid keep-alive cycle; if both
-are requested before that cycle, the latest request wins.
+are requested before that cycle, the latest request wins. An explicit drive-off
+request takes precedence over the automatic rearm of the drive-off output on
+that cycle.
 
 A failed cancellation does not resume the interrupted dispatcher startup. If
 dispatcher startup fails during a brake test, the client reports the startup

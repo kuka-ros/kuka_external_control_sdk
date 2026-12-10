@@ -70,7 +70,6 @@ public:
 
 private:
   bool stop_flag_;
-  bool rsi_running_ = false;
   Configuration config_;
   Client client_;
   CycleTime cycle_time_;

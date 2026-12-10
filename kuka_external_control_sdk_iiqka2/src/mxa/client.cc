@@ -197,6 +197,7 @@ Status Client::StartRSI(ControlMode control_mode, CycleTime cycle_time)
   {
     operation_ = DispatcherStartup{settings};
   }
+  rsi_stop_required_ = true;
 
   return event_handler_set_
            ? Status{ReturnCode::OK, "RSI program start requested"}
@@ -234,7 +235,12 @@ Status Client::RequestRsiCancel()
 {
   std::lock_guard<std::mutex> lock(state_mutex_);
   std::shared_ptr<CancelOperation> operation;
-  return RequestRsiCancelHelper(operation);
+  const auto status = RequestRsiCancelHelper(operation);
+  if (status.return_code == ReturnCode::OK)
+  {
+    rsi_stop_required_ = false;
+  }
+  return status;
 }
 
 Status Client::RequestRsiCancelHelper(std::shared_ptr<CancelOperation> & operation)
@@ -293,6 +299,12 @@ bool Client::IsRsiCancelled() const
   return idle && idle->completed_cancel;
 }
 
+bool Client::RsiStopRequired() const
+{
+  std::lock_guard<std::mutex> lock(state_mutex_);
+  return rsi_stop_required_;
+}
+
 std::optional<BLOCKRESULT> Client::AdvanceCancellation(Cancelling & cancelling, bool connected)
 {
   BLOCKRESULT result;
@@ -332,6 +344,7 @@ std::optional<BLOCKRESULT> Client::AdvanceCancellation(Cancelling & cancelling, 
   cancel->result = result;
   if (result.block_state == BLOCKSTATE::DONE)
   {
+    rsi_stop_required_ = false;
     operation_ = Idle{std::move(cancel)};
   }
   else
@@ -567,8 +580,7 @@ void Client::StartKeepAliveThread()
 
       while (!stop_requested_)
       {
-        connected = ReceiveTelegram(tick, connected);
-        if (connected)
+        if (ReceiveTelegram(tick, connected))
         {
           mxa_wrapper_.getmxAOutput(read_buffer_);
           ApplyDriveRequest();
@@ -585,7 +597,7 @@ void Client::StartKeepAliveThread()
 
           mxa_wrapper_.setmxAInput(write_buffer_);
         }
-        else
+        else if (!connected)
         {
           status_dispatched = false;
           AdvanceOperation(false);
@@ -603,13 +615,12 @@ void Client::StartKeepAliveThread()
     });
 }
 
-bool Client::ReceiveTelegram(int tick, bool connected)
+bool Client::ReceiveTelegram(int tick, bool & connected)
 {
   using Clock = std::chrono::steady_clock;
   using Subscriber = os::core::udp::communication::Subscriber;
   const auto deadline = Clock::now() + kUDPTimeoutMs;
   auto remaining = std::chrono::duration_cast<std::chrono::microseconds>(kUDPTimeoutMs);
-  bool discarded_invalid = false;
   while (remaining.count() > 0 &&
          udp_subscriber_->WaitForAndReceive(remaining) == Subscriber::ErrorCode::kSuccess)
   {
@@ -621,23 +632,23 @@ bool Client::ReceiveTelegram(int tick, bool connected)
       {
         status_update_handler_->OnTelegramReceived();
       }
+      connected = true;
       return true;
     }
-    discarded_invalid = true;
     remaining = std::chrono::duration_cast<std::chrono::microseconds>(deadline - Clock::now());
   }
   if (tick > kInitTimeoutTicks && connected)
   {
     // Ignore timeouts during the first ticks, when they are expected.
     reset_before_start_ = true;
+    connected = false;
     if (connected_notification_sent_.exchange(false) && event_handler_extension_)
     {
       event_handler_extension_->OnDisconnected();
     }
     event_handler_->OnError("Keep-alive thread: timed out waiting for a valid mxA telegram");
-    return false;
   }
-  return connected && !discarded_invalid;
+  return false;
 }
 
 void Client::SendTelegram()
@@ -793,7 +804,10 @@ void Client::AdvanceOperation(bool connected)
     if (connected && abandon_dispatcher_start_)
     {
       mxa_wrapper_.stopAutoStart();
-      mxa_wrapper_.stopCancel();
+      if (!mxa_wrapper_.cancelOwnsCommandSlot())
+      {
+        mxa_wrapper_.stopCancel();
+      }
       abandon_dispatcher_start_ = false;
     }
 
@@ -871,7 +885,7 @@ Client::OperationUpdate Client::AdvanceStartupOperation(DispatcherStartup & star
     result.block_state == BLOCKSTATE::ERROR && (result.error_code == kDispatcherStillActiveError ||
                                                 result.error_code == kCommandSlotOccupiedError))
   {
-    operation_ = RecoveryRequired{};
+    operation_ = RecoveryRequired{mxa_wrapper_.cancelCommandPending()};
     update.startup_error = result.error_code == kCommandSlotOccupiedError
                              ? "MXA startup timed out waiting for the command slot to clear"
                              : "MXA startup timed out waiting for the old dispatcher to stop";
@@ -997,7 +1011,7 @@ BLOCKRESULT Client::ResetProgramBeforeStart(DispatcherStartup & startup)
     {
       return {};
     }
-    if (cancel_active)
+    if (cancel_active && !mxa_wrapper_.cancelOwnsCommandSlot())
     {
       mxa_wrapper_.stopCancel();
     }
@@ -1008,6 +1022,18 @@ BLOCKRESULT Client::ResetProgramBeforeStart(DispatcherStartup & startup)
 
   if (startup.phase == Phase::WAITING_FOR_DISPATCHER)
   {
+    if (mxa_wrapper_.cancelCommandPending())
+    {
+      // Consume a late echo without publishing again if the slot was already released.
+      if (mxa_wrapper_.cancelOwnsCommandSlot())
+      {
+        mxa_wrapper_.cancelProgram();
+      }
+      else
+      {
+        mxa_wrapper_.stopCancel();
+      }
+    }
     // Wait for the old dispatcher to stop and for the controller to release its command slot.
     const bool server_active = mxa_wrapper_.isServerActive();
     const bool command_pending = mxa_wrapper_.commandSlotOccupied();

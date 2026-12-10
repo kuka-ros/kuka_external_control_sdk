@@ -65,6 +65,9 @@ public:
   // True once the requested cancel is done and the client is reset
   bool IsRsiCancelled() const;
 
+  // True if the robot interface still needs to send an RSI stop and cancel.
+  bool RsiStopRequired() const;
+
   // Sends per-axis impedance to the KRC while the mxA client is connected and idle.
   Status SetImpedance(const std::vector<double> & stiffness, const std::vector<double> & damping);
 
@@ -173,7 +176,7 @@ private:
   // Start keep-alive thread
   void StartKeepAliveThread();
 
-  bool ReceiveTelegram(int tick, bool connected);
+  bool ReceiveTelegram(int tick, bool & connected);
   void SendTelegram();
   void ApplyDriveRequest();
 
@@ -248,6 +251,7 @@ private:
   // Shared by API callers and the keep-alive thread.
   mutable std::mutex state_mutex_;
   Operation operation_{Idle{}};
+  bool rsi_stop_required_ = false;
   bool link_connected_ = false;
   // Report the last accepted RSI settings even after the program ends.
   RsiSettings last_rsi_settings_;
