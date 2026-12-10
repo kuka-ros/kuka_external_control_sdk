@@ -474,8 +474,7 @@ void Client::StartKeepAliveThread()
               damping_copy = impedance_damping_;
             }
             auto impedance_res = mxa_wrapper_.setImpedance(
-              stiffness_copy.data(), damping_copy.data(),
-              static_cast<int>(stiffness_copy.size()));
+              stiffness_copy.data(), damping_copy.data(), static_cast<int>(stiffness_copy.size()));
             if (
               impedance_res.block_state == BLOCKSTATE::DONE ||
               impedance_res.block_state == BLOCKSTATE::ERROR)

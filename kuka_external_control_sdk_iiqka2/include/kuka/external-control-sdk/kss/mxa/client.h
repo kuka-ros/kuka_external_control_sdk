@@ -56,8 +56,7 @@ public:
 
   // Sends per-axis impedance (stiffness/damping) to the KRC via a techfunction.
   // Rejected while RSI is active, as the controller locks the values then.
-  Status SetImpedance(
-    const std::vector<double> & stiffness, const std::vector<double> & damping);
+  Status SetImpedance(const std::vector<double> & stiffness, const std::vector<double> & damping);
 
   // Reset class to be able to start RSI again
   void ResetRSI();
