@@ -441,8 +441,7 @@ TEST_F(MxaRsiStart, ReceiveTimeoutOnlyDisconnectsAnAnnouncedConnection)
   ASSERT_NE(group.COMMAND.ORDERID, 0);
   group.CMDSTATE.ORDERIDRET = group.COMMAND.ORDERID;
   group.CMDSTATE.CMDIDRET = group.COMMAND.COMMANDID;
-  mxAWrapper::VersionResult version;
-  client_.ProcessMxaCycle(version);
+  client_.ProcessMxaCycle();
   EXPECT_EQ(events->connects, 1);
 }
 

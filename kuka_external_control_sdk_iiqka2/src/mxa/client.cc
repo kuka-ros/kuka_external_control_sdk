@@ -575,15 +575,13 @@ void Client::StartKeepAliveThread()
       int tick = 1;
       bool connected = false;
       std::optional<StatusUpdate> last_dispatched_status;
-      mxAWrapper::VersionResult version_result;
-
       while (!stop_requested_)
       {
         if (ReceiveTelegram(tick, connected))
         {
           mxa_wrapper_.getmxAOutput(read_buffer_);
           ApplyDriveRequest();
-          ProcessMxaCycle(version_result);
+          ProcessMxaCycle();
 
           // Reset initial error messages
           if (tick <= kInitTimeoutTicks + 1)
@@ -660,9 +658,10 @@ void Client::SendTelegram()
   }
 }
 
-void Client::ProcessMxaCycle(mxAWrapper::VersionResult & version_result)
+void Client::ProcessMxaCycle()
 {
   int error_code = mxa_wrapper_.mxACycle();
+  mxAWrapper::VersionResult version_result;
   if (mxa_wrapper_.isInitialized() && event_handler_extension_ && !connected_notification_sent_)
   {
     event_handler_extension_->OnConnected(

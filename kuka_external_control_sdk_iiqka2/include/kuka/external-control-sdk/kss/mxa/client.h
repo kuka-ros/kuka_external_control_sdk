@@ -193,7 +193,7 @@ private:
   void SendTelegram();
   void ApplyDriveRequest();
 
-  void ProcessMxaCycle(mxAWrapper::VersionResult & version_result);
+  void ProcessMxaCycle();
 
   void ReportMxaError(int error_code, int runtime_major_version);
 
