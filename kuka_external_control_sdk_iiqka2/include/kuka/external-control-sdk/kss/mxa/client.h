@@ -51,7 +51,7 @@ public:
   // Initiates MXA connection and starts keep-alive thread
   Status Setup();
 
-  // Starts RSI unless a brake test or its cleanup cancellation is pending.
+  // Starts RSI unless another start, active RSI program, or conflicting operation is pending.
   Status StartRSI(ControlMode control_mode, CycleTime cycle_time);
 
   // Waits up to one second; returns ERROR if the controller rejects cancellation.

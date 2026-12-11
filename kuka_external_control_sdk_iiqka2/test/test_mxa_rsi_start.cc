@@ -281,6 +281,48 @@ TEST_F(MxaRsiStart, RunningDispatcherGetsOneStartCommand)
   EXPECT_TRUE(handler_->errors.empty());
 }
 
+TEST_F(MxaRsiStart, RejectsSecondStartWhileDispatcherStartupIsPending)
+{
+  ASSERT_EQ(
+    client_.StartRSI(ControlMode::JOINT_POSITION_CONTROL, CycleTime::RSI_4MS).return_code,
+    ReturnCode::OK);
+  auto & startup = std::get<Client::DispatcherStartup>(client_.operation_);
+  startup.stop_message_cycles = 42;
+  startup.stop_message_reset_used = true;
+
+  const auto status = client_.StartRSI(ControlMode::JOINT_IMPEDANCE_CONTROL, CycleTime::RSI_12MS);
+
+  EXPECT_EQ(status.return_code, ReturnCode::ERROR);
+  const auto * retained = std::get_if<Client::DispatcherStartup>(&client_.operation_);
+  ASSERT_NE(retained, nullptr);
+  ASSERT_TRUE(retained->rsi_settings);
+  EXPECT_EQ(retained->rsi_settings->control_mode, ControlMode::JOINT_POSITION_CONTROL);
+  EXPECT_EQ(retained->rsi_settings->cycle_time, CycleTime::RSI_4MS);
+  EXPECT_EQ(retained->stop_message_cycles, 42);
+  EXPECT_TRUE(retained->stop_message_reset_used);
+}
+
+TEST_F(MxaRsiStart, RejectsSecondStartWhileRsiProgramIsActive)
+{
+  StartRsi();
+  Cycles(5);
+  ASSERT_EQ(issued_.size(), 1u);
+  ASSERT_EQ(
+    std::get<Client::RsiProgram>(client_.operation_).phase, Client::RsiProgram::Phase::SAMPLING);
+
+  const auto status = client_.StartRSI(ControlMode::JOINT_IMPEDANCE_CONTROL, CycleTime::RSI_12MS);
+
+  EXPECT_EQ(status.return_code, ReturnCode::ERROR);
+  ASSERT_TRUE(std::holds_alternative<Client::RsiProgram>(client_.operation_));
+  EXPECT_EQ(
+    std::get<Client::RsiProgram>(client_.operation_).settings.control_mode,
+    ControlMode::JOINT_POSITION_CONTROL);
+  EXPECT_EQ(
+    std::get<Client::RsiProgram>(client_.operation_).settings.cycle_time, CycleTime::RSI_4MS);
+  Cycles(5);
+  EXPECT_EQ(issued_.size(), 1u);
+}
+
 TEST_F(MxaRsiStart, AppliesImpedanceBeforeStartingRsiWithRequestedSettings)
 {
   Cycle();
@@ -927,6 +969,9 @@ TEST_F(MxaRsiStart, DoneEndsTheStart)
   EXPECT_EQ(
     std::get<Client::RsiProgram>(client_.operation_).phase, Client::RsiProgram::Phase::COMPLETE);
   EXPECT_TRUE(handler_->errors.empty());
+  EXPECT_EQ(
+    client_.StartRSI(ControlMode::JOINT_POSITION_CONTROL, CycleTime::RSI_4MS).return_code,
+    ReturnCode::OK);
 }
 
 // Uses a real Client with the keep-alive thread, pointed at an address that

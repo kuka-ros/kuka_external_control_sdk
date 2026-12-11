@@ -79,9 +79,10 @@ or aborted start is not automatically retried.
 The mxA client advances one operation at a time: idle, impedance setup,
 dispatcher startup for RSI or a brake test, RSI operation, brake testing,
 cancellation, or recovery. RSI startup carries the requested control mode and
-cycle time into the RSI operation. Status updates report those requested settings
-while RSI startup or the RSI program is the current operation; otherwise both
-are unspecified. They are not controller-confirmed settings. Link health is
+cycle time into the RSI operation. A second RSI start is rejected while startup
+is pending or the RSI program is active. Status updates report those requested
+settings while RSI startup or the RSI program is the current operation;
+otherwise both are unspecified. They are not controller-confirmed settings. Link health is
 tracked separately; a receive timeout arms the program reset before the next
 dispatcher start. Status dispatch remains before output-buffer generation.
 

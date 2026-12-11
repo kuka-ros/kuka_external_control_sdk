@@ -184,18 +184,17 @@ Status Client::StartRSI(ControlMode control_mode, CycleTime cycle_time)
   {
     return {ReturnCode::ERROR, "MXA recovery required; retry cancellation first"};
   }
+  if (std::holds_alternative<DispatcherStartup>(operation_))
+  {
+    return {ReturnCode::ERROR, "RSI program start already in progress"};
+  }
+  if (const auto * program = std::get_if<RsiProgram>(&operation_);
+      program && program->phase != RsiProgram::Phase::COMPLETE)
+  {
+    return {ReturnCode::ERROR, "RSI program already active"};
+  }
 
-  const RsiSettings settings{control_mode, cycle_time};
-  if (auto * startup = std::get_if<DispatcherStartup>(&operation_))
-  {
-    startup->rsi_settings = settings;
-    startup->stop_message_cycles = 0;
-    startup->stop_message_reset_used = false;
-  }
-  else
-  {
-    operation_ = DispatcherStartup{settings};
-  }
+  operation_ = DispatcherStartup{RsiSettings{control_mode, cycle_time}};
   rsi_stop_required_ = true;
 
   return event_handler_set_
