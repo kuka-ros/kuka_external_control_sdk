@@ -110,6 +110,12 @@ private:
   };
   struct DispatcherStartup
   {
+    enum class Purpose
+    {
+      RSI,
+      BRAKE_TEST
+    };
+
     enum class Phase
     {
       REQUESTED,
@@ -118,7 +124,14 @@ private:
       STARTING
     };
 
-    // Brake-test startup has no RSI settings.
+    DispatcherStartup() : purpose(Purpose::BRAKE_TEST) {}
+    explicit DispatcherStartup(RsiSettings settings)
+    : purpose(Purpose::RSI),
+      rsi_settings(settings)
+    {
+    }
+
+    Purpose purpose = Purpose::BRAKE_TEST;
     std::optional<RsiSettings> rsi_settings;
     Phase phase = Phase::REQUESTED;
     int pre_start_cycles = 0;
@@ -184,7 +197,7 @@ private:
 
   void ReportMxaError(int error_code, int runtime_major_version);
 
-  void DispatchStatusUpdate(StatusUpdate & previous_status, bool & status_dispatched);
+  void DispatchStatusUpdate(std::optional<StatusUpdate> & last_dispatched_status);
 
   void AdvanceOperation(bool connected = true);
 
@@ -198,7 +211,7 @@ private:
   void AdvanceBrakeTest(BrakeTesting & test);
   std::optional<BLOCKRESULT> AdvanceCancellation(Cancelling & cancelling, bool connected);
   void FinishBrakeTest(BrakeTestStatus status);
-  void BeginRsiCancel(int hold_cycles);
+  void BeginProgramCancellation(int hold_cycles);
   Status RequestRsiCancelHelper(std::shared_ptr<CancelOperation> & operation);
   bool BrakeTestActive() const;
 
@@ -272,12 +285,11 @@ private:
 
   // Let the RSI program end before the interpreter is stopped, about 50 ms
   static constexpr int kRsiCancelHoldCycles = 12;
-  std::condition_variable cancel_finished_cv_;
-  // Bounds both the cancellation operation and the wait by blocking callers.
+  // Bounds blocking operations and wakes their callers.
+  std::condition_variable operation_finished_cv_;
   static constexpr std::chrono::milliseconds kCancelTimeout{1000};
 
   static constexpr std::chrono::seconds kImpedanceTimeout{2};
-  std::condition_variable impedance_finished_cv_;
 
   std::unique_ptr<IEventHandlerExtension> event_handler_extension_;
 

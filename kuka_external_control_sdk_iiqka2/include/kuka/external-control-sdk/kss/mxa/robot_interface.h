@@ -69,8 +69,6 @@ public:
   BrakeTestStatus GetBrakeTestStatus() const override;
 
 private:
-  bool stop_flag_;
-  Configuration config_;
   Client client_;
   CycleTime cycle_time_;
 };

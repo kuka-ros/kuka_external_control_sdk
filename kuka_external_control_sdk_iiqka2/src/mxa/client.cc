@@ -80,7 +80,7 @@ Client::~Client()
     {
       std::shared_ptr<CancelOperation> cancel;
       RequestRsiCancelHelper(cancel);
-      cancel_finished_cv_.wait_for(
+      operation_finished_cv_.wait_for(
         lock, kCancelTimeout, [&cancel] { return cancel->result.has_value(); });
     }
   }
@@ -214,7 +214,7 @@ Status Client::CancelRSI()
     return request_status;
   }
 
-  if (!cancel_finished_cv_.wait_for(
+  if (!operation_finished_cv_.wait_for(
         lock, kCancelTimeout, [&operation] { return operation->result.has_value(); }))
   {
     return {ReturnCode::TIMEOUT, "RSI program cancel timed out"};
@@ -265,12 +265,12 @@ Status Client::RequestRsiCancelHelper(std::shared_ptr<CancelOperation> & operati
   }
 
   const auto * recovery = std::get_if<RecoveryRequired>(&operation_);
-  BeginRsiCancel(recovery && recovery->cancel_order_pending ? 0 : kRsiCancelHoldCycles);
+  BeginProgramCancellation(recovery && recovery->cancel_order_pending ? 0 : kRsiCancelHoldCycles);
   operation = std::get<Cancelling>(operation_).operation;
   return {ReturnCode::OK, "RSI program cancel requested"};
 }
 
-void Client::BeginRsiCancel(int hold_cycles)
+void Client::BeginProgramCancellation(int hold_cycles)
 {
   auto cancel = std::make_shared<CancelOperation>();
   AbandonDispatcherStartup();
@@ -379,7 +379,7 @@ Status Client::SetImpedance(
   auto & request = operation_.emplace<ApplyingImpedance>(ApplyingImpedance{
     {stiffness.begin(), stiffness.end()}, {damping.begin(), damping.end()}, std::nullopt});
   // Keep the operation reserved until the caller consumes the result or the worker withdraws it.
-  if (!impedance_finished_cv_.wait_for(
+  if (!operation_finished_cv_.wait_for(
         lock, kImpedanceTimeout, [&request] { return request.result.has_value(); }))
   {
     request.withdrawn = true;
@@ -393,7 +393,8 @@ Status Client::SetImpedance(
 bool Client::BrakeTestActive() const
 {
   const auto * startup = std::get_if<DispatcherStartup>(&operation_);
-  return std::holds_alternative<BrakeTesting>(operation_) || (startup && !startup->rsi_settings);
+  return std::holds_alternative<BrakeTesting>(operation_) ||
+         (startup && startup->purpose == DispatcherStartup::Purpose::BRAKE_TEST);
 }
 
 void Client::TurnOnDrives() { drive_request_ = DriveRequest::ON; }
@@ -448,7 +449,7 @@ BrakeTestStatus Client::GetBrakeTestStatus() const
 {
   std::lock_guard<std::mutex> lock(state_mutex_);
   if (const auto * startup = std::get_if<DispatcherStartup>(&operation_);
-      startup && !startup->rsi_settings)
+      startup && startup->purpose == DispatcherStartup::Purpose::BRAKE_TEST)
   {
     return {startup->advanced ? BrakeTestState::PREPARING : BrakeTestState::REQUESTED, 0};
   }
@@ -538,7 +539,7 @@ void Client::AdvanceImpedance(ApplyingImpedance & impedance, bool connected)
     if (!impedance.result)
     {
       impedance.result.emplace(ReturnCode::TIMEOUT, "Lost mxA connection while setting impedance");
-      impedance_finished_cv_.notify_one();
+      operation_finished_cv_.notify_all();
     }
     return;
   }
@@ -562,7 +563,7 @@ void Client::AdvanceImpedance(ApplyingImpedance & impedance, bool connected)
   }
   if (impedance.result)
   {
-    impedance_finished_cv_.notify_one();
+    operation_finished_cv_.notify_all();
   }
 }
 
@@ -573,9 +574,7 @@ void Client::StartKeepAliveThread()
     {
       int tick = 1;
       bool connected = false;
-      StatusUpdate prev_status_update{};
-      prev_status_update.Reset();
-      bool status_dispatched = false;
+      std::optional<StatusUpdate> last_dispatched_status;
       mxAWrapper::VersionResult version_result;
 
       while (!stop_requested_)
@@ -593,13 +592,13 @@ void Client::StartKeepAliveThread()
           }
 
           AdvanceOperation();
-          DispatchStatusUpdate(prev_status_update, status_dispatched);
+          DispatchStatusUpdate(last_dispatched_status);
 
           mxa_wrapper_.setmxAInput(write_buffer_);
         }
         else if (!connected)
         {
-          status_dispatched = false;
+          last_dispatched_status.reset();
           AdvanceOperation(false);
         }
         SendTelegram();
@@ -760,11 +759,11 @@ void Client::FinishBrakeTest(BrakeTestStatus status)
 {
   mxa_wrapper_.moveDisableAndDrivesOff();
   // The keep-alive loop sends the disabled outputs before the next operation cycle.
-  BeginRsiCancel(0);
+  BeginProgramCancellation(0);
   brake_test_result_ = status;
 }
 
-void Client::DispatchStatusUpdate(StatusUpdate & previous_status, bool & status_dispatched)
+void Client::DispatchStatusUpdate(std::optional<StatusUpdate> & last_dispatched_status)
 {
   if (status_update_handler_ == nullptr)
   {
@@ -788,11 +787,10 @@ void Client::DispatchStatusUpdate(StatusUpdate & previous_status, bool & status_
   status_update.brake_test_warning_ = mxa_wrapper_.brakeTestWarning();
   status_update.stop_message_active_ = mxa_wrapper_.stopMessageActive();
   status_update.move_enable_sent_ = last_sent_move_enable_;
-  if (!status_dispatched || status_update != previous_status)
+  if (!last_dispatched_status || status_update != *last_dispatched_status)
   {
     status_update_handler_->OnStatusUpdateReceived(status_update);
-    previous_status = status_update;
-    status_dispatched = true;
+    last_dispatched_status = status_update;
   }
 }
 
@@ -847,7 +845,7 @@ void Client::AdvanceOperation(bool connected)
   }
   if (update.cancel_result)
   {
-    cancel_finished_cv_.notify_all();
+    operation_finished_cv_.notify_all();
     if (update.cancel_result->block_state != BLOCKSTATE::DONE)
     {
       event_handler_->OnError(CancelFailureMessage(*update.cancel_result));
@@ -875,7 +873,8 @@ Client::OperationUpdate Client::AdvanceStartupOperation(DispatcherStartup & star
 {
   OperationUpdate update;
   const auto settings = startup.rsi_settings;
-  const bool brake_test = !settings;
+  const bool brake_test =
+    startup.purpose == DispatcherStartup::Purpose::BRAKE_TEST;
   const auto result = AdvanceDispatcherStartup(startup);
   if (brake_test && result.block_state == BLOCKSTATE::ERROR)
   {
@@ -901,9 +900,9 @@ Client::OperationUpdate Client::AdvanceStartupOperation(DispatcherStartup & star
   }
 
   // New rising edge for the start command, the flag may be left set by a cancel.
-  mxa_wrapper_.resetRSI();
   if (settings)
   {
+    mxa_wrapper_.resetRSI();
     auto & program = operation_.emplace<RsiProgram>(RsiProgram{*settings});
     return AdvanceRsiProgram(program);
   }
