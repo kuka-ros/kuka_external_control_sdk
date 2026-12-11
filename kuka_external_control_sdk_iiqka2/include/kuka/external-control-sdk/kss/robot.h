@@ -19,6 +19,7 @@
 #include <condition_variable>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <variant>
 
 #include "kuka/external-control-sdk/common/irobot.h"
@@ -28,6 +29,12 @@
 
 namespace kuka::external::control::kss
 {
+
+class EkiInterfaceUnavailableError : public std::runtime_error
+{
+public:
+  using std::runtime_error::runtime_error;
+};
 
 class Robot : public IRobot
 {

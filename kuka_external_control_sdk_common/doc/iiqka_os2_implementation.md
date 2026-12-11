@@ -2,7 +2,7 @@
 
 This document describes all iiQKA.OS2-specific functionality of the SDK.
 
-The SDK uses the **Robot Sensor Interface** (RSI) option package for controlling the robot. If you have followed the [setup guide for iiQKA.OS2](iiqka_os2_setup.md), you already have this installed. However, the guide also instructs you to install EKI or mxA, which isn't necessary if you only want to control the robot from an external system.
+The SDK uses the **Robot Sensor Interface** (RSI) option package for controlling the robot. Follow the [setup guide for iiQKA.OS2](iiqka_os2_setup.md) to configure RSI and, optionally, mxAutomation.
 
 There are two versions of the iiQKA.OS2-specific robot interface available: one that offers functionality solely for controlling the robot, and another that also communicates with the robot controller in a non-real-time manner, enabling additional functionality (e.g., receiving status updates, changing the RSI cycle time).
 
@@ -17,7 +17,7 @@ The basic implementation offers no additional functionality beyond what is speci
 - `CancelMonitoringSubscription()` — **Monitoring is not supported on iiQKA.OS2.**
 - `HasMonitoringSubscription()` — **Monitoring is not supported on iiQKA.OS2.**
 
-The following methods are only supported by the EKI or mxA wrapper; they are not supported by the RSI-only interface:
+The following methods are supported by the mxA wrapper, but not by the RSI-only interface:
 
 - `SwitchControlMode(ControlMode control_mode)`
 - `RegisterEventHandler(std::unique_ptr<EventHandler>&& event_handler)`
@@ -35,13 +35,13 @@ The enhanced robot interface is derived from the basic one. This means that cont
 - `CreateMonitoringSubscription(std::function<void(BaseMotionState&)> callback)` — **Monitoring is not supported on iiQKA.OS2.**
 - `CancelMonitoringSubscription()` — **Monitoring is not supported on iiQKA.OS2.**
 
-However, there are methods that are only available for iiQKA.OS2 with EKI or mxA:
+However, there are methods that are only available for iiQKA.OS2 with mxA:
 
 - `TurnOnDrives()`: Turns the robot's drives on.
 - `TurnOffDrives()`: Turns the robot's drives off.
 - `SetCycleTime(CycleTime cycle_time)`: Set the cycle time of RSI (4ms and 12ms).
 - `RegisterEventHandlerExtension(std::unique_ptr<IEventHandlerExtension>&& extension)`: There are events that are not meant to be handled by the event handler specified in the generic interface. This method enables the client to react to those events as well.
-- `RegisterStatusResponseHandler(std::unique_str<IStatusUpdateHandler>&& handler)`: The EKI or mxA server sends status updates whenever it has spare resources and its state has changed. This method enables the client to react to these updates.
+- `RegisterStatusResponseHandler(std::unique_ptr<IStatusUpdateHandler>&& handler)`: The mxA server sends status updates whenever it has spare resources and its state has changed. This method enables the client to react to these updates.
 
 All other methods work as described in the generic `IRobot` interface description.
 
@@ -135,11 +135,11 @@ drops or acknowledgement times out, the SDK returns `TIMEOUT` and withdraws the
 pending command. A timeout does not confirm whether the controller applied a
 command that was already transmitted.
 
-If you wish to look into the implementation, you may want to start with [`robot_interface.h`](../../kuka_external_control_sdk_iiqka2/include/kuka/external-control-sdk/kss/eki/robot_interface.h).
+If you wish to look into the implementation, you may want to start with [`robot_interface.h`](../../kuka_external_control_sdk_iiqka2/include/kuka/external-control-sdk/kss/mxa/robot_interface.h).
 
 ## Convenience Wrapper Class
 
-To provide a unified class for using all different versions, a wrapper class was created. This class instantiates the appropriate version of the robot interface based on the configuration passed to it and forwards all method calls to the underlying implementation.
+The `kuka::external::control::kss::Robot` wrapper selects `MXA_RSI` or `RSI_ONLY` from its configuration and forwards method calls to the selected implementation. The legacy `EKI_RSI` selection still has numeric value `2`, but the factory throws `kuka::external::control::kss::EkiInterfaceUnavailableError` for it. For EKI, construct `kuka::external::control::kss::eki::Robot` directly from the [community EKI SDK package](https://github.com/kroshu/kuka-external-control-sdk/tree/master/kuka_external_control_sdk_iiqka2_eki_rsi).
 
 If you wish to look into the implementation, you may want to start with [`robot.h`](../../kuka_external_control_sdk_iiqka2/include/kuka/external-control-sdk/kss/robot.h).
 

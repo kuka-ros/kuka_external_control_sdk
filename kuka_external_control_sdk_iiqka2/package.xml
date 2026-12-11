@@ -12,7 +12,6 @@
   <buildtool_depend>cmake</buildtool_depend>
 
   <depend>kuka_external_control_sdk_common</depend>
-  <depend>tinyxml2_vendor</depend>
 
   <exec_depend>ament_cmake</exec_depend>
 
