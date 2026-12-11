@@ -73,6 +73,17 @@ public:
   std::vector<std::string> errors;
 };
 
+class RecordingStatusHandler : public kuka::external::control::kss::IStatusUpdateHandler
+{
+public:
+  void OnStatusUpdateReceived(const kuka::external::control::kss::StatusUpdate & update) override
+  {
+    updates.push_back(update);
+  }
+
+  std::vector<kuka::external::control::kss::StatusUpdate> updates;
+};
+
 // Drives the mxA function blocks through the shared axis group state, the way
 // the controller would, without a KRC
 class MxaRsiStart : public ::testing::Test
@@ -210,6 +221,53 @@ protected:
   int last_seen_order_ = 0;
   bool acknowledge_commands_ = true;
 };
+
+TEST_F(MxaRsiStart, StatusReportsSettingsOnlyForTheCurrentRsiOperation)
+{
+  auto handler = std::make_unique<RecordingStatusHandler>();
+  auto * records = handler.get();
+  ASSERT_EQ(client_.RegisterStatusUpdateHandler(std::move(handler)).return_code, ReturnCode::OK);
+  std::optional<kuka::external::control::kss::StatusUpdate> last_status;
+
+  client_.DispatchStatusUpdate(last_status);
+  ASSERT_EQ(records->updates.size(), 1u);
+  EXPECT_EQ(records->updates.back().control_mode_, ControlMode::UNSPECIFIED);
+  EXPECT_EQ(records->updates.back().cycle_time_, CycleTime::UNSPECIFIED);
+
+  ASSERT_EQ(
+    client_.StartRSI(ControlMode::JOINT_POSITION_CONTROL, CycleTime::RSI_4MS).return_code,
+    ReturnCode::OK);
+  client_.DispatchStatusUpdate(last_status);
+  ASSERT_EQ(records->updates.size(), 2u);
+  EXPECT_EQ(records->updates.back().control_mode_, ControlMode::JOINT_POSITION_CONTROL);
+  EXPECT_EQ(records->updates.back().cycle_time_, CycleTime::RSI_4MS);
+
+  Cycles(5);
+  ASSERT_TRUE(std::holds_alternative<Client::RsiProgram>(client_.operation_));
+  client_.DispatchStatusUpdate(last_status);
+  EXPECT_EQ(records->updates.back().control_mode_, ControlMode::JOINT_POSITION_CONTROL);
+  EXPECT_EQ(records->updates.back().cycle_time_, CycleTime::RSI_4MS);
+
+  const auto updates_before_cancel = records->updates.size();
+  ASSERT_EQ(client_.RequestRsiCancel().return_code, ReturnCode::OK);
+  client_.DispatchStatusUpdate(last_status);
+  ASSERT_GT(records->updates.size(), updates_before_cancel);
+  EXPECT_EQ(records->updates.back().control_mode_, ControlMode::UNSPECIFIED);
+  EXPECT_EQ(records->updates.back().cycle_time_, CycleTime::UNSPECIFIED);
+
+  Cycles(Client::kRsiCancelHoldCycles + 5);
+  ASSERT_TRUE(client_.IsRsiCancelled());
+  last_status.reset();
+  client_.DispatchStatusUpdate(last_status);
+  EXPECT_EQ(records->updates.back().control_mode_, ControlMode::UNSPECIFIED);
+  EXPECT_EQ(records->updates.back().cycle_time_, CycleTime::UNSPECIFIED);
+
+  ASSERT_EQ(client_.RequestBrakeTest().return_code, ReturnCode::OK);
+  last_status.reset();
+  client_.DispatchStatusUpdate(last_status);
+  EXPECT_EQ(records->updates.back().control_mode_, ControlMode::UNSPECIFIED);
+  EXPECT_EQ(records->updates.back().cycle_time_, CycleTime::UNSPECIFIED);
+}
 
 TEST_F(MxaRsiStart, RunningDispatcherGetsOneStartCommand)
 {

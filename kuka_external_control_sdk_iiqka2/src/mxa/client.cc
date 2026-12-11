@@ -117,7 +117,7 @@ Status Client::Setup()
   }
   {
     std::lock_guard<std::mutex> lock(state_mutex_);
-    brake_test_result_ = {};
+    last_brake_test_result_ = {};
   }
 
   auto pub_setup_ret = udp_publisher_->Setup();
@@ -186,7 +186,6 @@ Status Client::StartRSI(ControlMode control_mode, CycleTime cycle_time)
   }
 
   const RsiSettings settings{control_mode, cycle_time};
-  last_rsi_settings_ = settings;
   if (auto * startup = std::get_if<DispatcherStartup>(&operation_))
   {
     startup->rsi_settings = settings;
@@ -440,7 +439,7 @@ Status Client::RequestBrakeTest()
     return {ReturnCode::ERROR, "Cannot request a brake test while RSI is running"};
   }
 
-  brake_test_result_ = {};
+  last_brake_test_result_ = {};
   operation_ = DispatcherStartup{};
   return {ReturnCode::OK, "Brake test requested"};
 }
@@ -457,13 +456,13 @@ BrakeTestStatus Client::GetBrakeTestStatus() const
   {
     return test->status;
   }
-  return brake_test_result_;
+  return last_brake_test_result_;
 }
 
 void Client::ResetBrakeTestStatus()
 {
   std::lock_guard<std::mutex> lock(state_mutex_);
-  brake_test_result_ = {};
+  last_brake_test_result_ = {};
 }
 
 Status Client::RegisterEventHandlerExtension(std::unique_ptr<IEventHandlerExtension> && extension)
@@ -759,7 +758,7 @@ void Client::FinishBrakeTest(BrakeTestStatus status)
   mxa_wrapper_.moveDisableAndDrivesOff();
   // The keep-alive loop sends the disabled outputs before the next operation cycle.
   BeginProgramCancellation(0);
-  brake_test_result_ = status;
+  last_brake_test_result_ = status;
 }
 
 void Client::DispatchStatusUpdate(std::optional<StatusUpdate> & last_dispatched_status)
@@ -772,8 +771,18 @@ void Client::DispatchStatusUpdate(std::optional<StatusUpdate> & last_dispatched_
   StatusUpdate status_update{};
   {
     std::lock_guard<std::mutex> lock(state_mutex_);
-    status_update.control_mode_ = last_rsi_settings_.control_mode;
-    status_update.cycle_time_ = last_rsi_settings_.cycle_time;
+    RsiSettings settings;
+    if (const auto * startup = std::get_if<DispatcherStartup>(&operation_);
+        startup && startup->rsi_settings)
+    {
+      settings = *startup->rsi_settings;
+    }
+    else if (const auto * program = std::get_if<RsiProgram>(&operation_))
+    {
+      settings = program->settings;
+    }
+    status_update.control_mode_ = settings.control_mode;
+    status_update.cycle_time_ = settings.cycle_time;
   }
   status_update.drives_powered_ = mxa_wrapper_.drivesPowered();
   status_update.emergency_stop_ = mxa_wrapper_.emergencyStop();

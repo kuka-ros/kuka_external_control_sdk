@@ -266,9 +266,7 @@ private:
   Operation operation_{Idle{}};
   bool rsi_stop_required_ = false;
   bool link_connected_ = false;
-  // Report the last accepted RSI settings even after the program ends.
-  RsiSettings last_rsi_settings_;
-  BrakeTestStatus brake_test_result_{};
+  BrakeTestStatus last_brake_test_result_{};
   bool abandon_dispatcher_start_ = false;
   // Above the longest cancel seen on hardware
   static constexpr int kPreStartCancelTimeoutCycles = 125;

@@ -56,6 +56,7 @@ struct StatusUpdate
 
   bool operator!=(const StatusUpdate & other) const noexcept { return !(*this == other); }
 
+  // Requested RSI settings for the current startup or program; otherwise unspecified.
   ControlMode control_mode_;
   CycleTime cycle_time_;
   bool drives_powered_;
