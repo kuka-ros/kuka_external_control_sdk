@@ -900,10 +900,10 @@ Client::OperationUpdate Client::AdvanceStartupOperation(DispatcherStartup & star
   }
 
   // New rising edge for the start command, the flag may be left set by a cancel.
-  if (settings)
+  if (!brake_test)
   {
     mxa_wrapper_.resetRSI();
-    auto & program = operation_.emplace<RsiProgram>(RsiProgram{*settings});
+    auto & program = operation_.emplace<RsiProgram>(RsiProgram{settings.value()});
     return AdvanceRsiProgram(program);
   }
 
