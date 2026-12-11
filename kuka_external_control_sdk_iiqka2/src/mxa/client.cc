@@ -1037,13 +1037,16 @@ BLOCKRESULT Client::ResetProgramBeforeStart(DispatcherStartup & startup)
     // Wait for the old dispatcher to stop and for the controller to release its command slot.
     const bool server_active = mxa_wrapper_.isServerActive();
     const bool command_pending = mxa_wrapper_.commandSlotOccupied();
-    if (
-      (server_active || command_pending) &&
-      ++startup.pre_start_cycles < kDispatcherFreeTimeoutCycles)
+    const bool dispatcher_busy = server_active || command_pending;
+    if (dispatcher_busy)
     {
-      return {};
+      ++startup.pre_start_cycles;
+      if (startup.pre_start_cycles < kDispatcherFreeTimeoutCycles)
+      {
+        return {};
+      }
     }
-    if (server_active || command_pending)
+    if (dispatcher_busy)
     {
       reset_before_start_ = true;
       return BLOCKRESULT(command_pending ? kCommandSlotOccupiedError : kDispatcherStillActiveError);
