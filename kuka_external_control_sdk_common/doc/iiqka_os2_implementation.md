@@ -64,8 +64,7 @@ active) or `-2` (command slot still occupied) and runs brake-test cleanup.
 After the SDK has notified a handler with `OnConnected()`, a receive timeout
 after the startup grace period triggers `OnDisconnected()`, even if an earlier
 receive in the grace period contained only invalid datagrams. The next
-initialized receive cycle reports `OnConnected()` again. `move_enable_sent_` reports the bit in the last
-successful local UDP send, not receipt by the controller.
+initialized receive cycle reports `OnConnected()` again.
 
 If `KRC_AUTOSTART` remains in its stop-message confirmation state for 125 keep-alive
 cycles, the client requests one program reset before retrying dispatcher startup.

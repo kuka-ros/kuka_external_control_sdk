@@ -477,14 +477,6 @@ public:
 
   bool stopMessageActive() const { return mxa_aut_ext_.STOPMESS; }
 
-  // The write block gates MOVE_ENABLE on the link and on any latched error, so
-  // the sent bit can differ from the Automatic External input
-  bool moveEnableSent() const
-  {
-    return krc_write_.KRC4_OUTPUT != nullptr &&
-           IsBitSet(krc_write_.KRC4_OUTPUT[MOVE_ENABLE_BYTE], MOVE_ENABLE_BIT);
-  }
-
   bool brakeTestRequested() const
   {
     return KRC_AXISGROUPREFARR[DEFAULT_AXISGROUP_ID].AUTEXTSTATE.BRAKETEST_REQ_INT;
@@ -582,9 +574,6 @@ private:
 
   static constexpr int DEFAULT_AXISGROUP_ID = 1;
   static constexpr int AUTOSTART_STATE_CONFMESS = 3;
-  // Where KRC_WRITEAXISGROUP puts MOVE_ENABLE in the telegram
-  static constexpr int MOVE_ENABLE_BYTE = 1;
-  static constexpr int MOVE_ENABLE_BIT = 3;
 };
 }  // namespace kuka::external::control::kss::mxa
 

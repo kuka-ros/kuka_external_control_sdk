@@ -1058,17 +1058,8 @@ TEST_F(MxaRsiStart, StopMessageIsReadFromTheAutomaticExternalState)
   EXPECT_FALSE(wrapper.stopMessageActive());
 }
 
-TEST_F(MxaRsiStart, SentMoveEnableIsTheTelegramBitNotTheInput)
+TEST_F(MxaRsiStart, LatchedErrorGatesMoveEnableInTelegram)
 {
-  using os::core::udp::communication::Publisher;
-  using os::core::udp::communication::SocketAddress;
-  const auto local_publisher = []
-  {
-    return std::make_unique<Publisher>(
-      SocketAddress("127.0.0.1", GetEphemeralUdpPort()), SocketAddress(), false);
-  };
-  client_.udp_publisher_ = local_publisher();
-  ASSERT_EQ(client_.udp_publisher_->Setup(), Publisher::ErrorCode::kSuccess);
   auto & group = KRC_AXISGROUPREFARR[kAxisGroup];
   auto & wrapper = client_.mxa_wrapper_;
   auto & telegram = client_.write_buffer_;
@@ -1077,8 +1068,6 @@ TEST_F(MxaRsiStart, SentMoveEnableIsTheTelegramBitNotTheInput)
   wrapper.setmxAInput(telegram);
   ASSERT_TRUE(group.AUTEXTCONTROL.MOVE_ENABLE);
   EXPECT_EQ(telegram[1] & (1 << 3), 1 << 3);
-  client_.SendTelegram();
-  ASSERT_TRUE(client_.last_sent_move_enable_);
 
   // A latched error keeps the bit off while the input stays on
   group.INTFBERRORID = 532;
@@ -1087,13 +1076,18 @@ TEST_F(MxaRsiStart, SentMoveEnableIsTheTelegramBitNotTheInput)
   wrapper.setmxAInput(telegram);
   ASSERT_TRUE(group.AUTEXTCONTROL.MOVE_ENABLE);
   EXPECT_EQ(telegram[1] & (1 << 3), 0);
+}
 
-  client_.udp_publisher_ = local_publisher();
+TEST_F(MxaRsiStart, ReportsTelegramSendFailure)
+{
+  auto handler = std::make_unique<RecordingEventHandler>();
+  auto * events = handler.get();
+  ASSERT_EQ(client_.RegisterEventHandler(std::move(handler)).return_code, ReturnCode::OK);
+
   client_.SendTelegram();
-  EXPECT_TRUE(client_.last_sent_move_enable_) << "a failed send must not change the last sent bit";
-  ASSERT_EQ(client_.udp_publisher_->Setup(), Publisher::ErrorCode::kSuccess);
-  client_.SendTelegram();
-  EXPECT_FALSE(client_.last_sent_move_enable_);
+
+  ASSERT_EQ(events->errors.size(), 1u);
+  EXPECT_EQ(events->errors.front(), "Keep-alive thread: failed to send mxA telegram");
 }
 
 // As on hardware: a dispatcher start stuck on a stop message, a cancel, a new start

@@ -125,9 +125,7 @@ private:
     };
 
     DispatcherStartup() : purpose(Purpose::BRAKE_TEST) {}
-    explicit DispatcherStartup(RsiSettings settings)
-    : purpose(Purpose::RSI),
-      rsi_settings(settings)
+    explicit DispatcherStartup(RsiSettings settings) : purpose(Purpose::RSI), rsi_settings(settings)
     {
     }
 
@@ -281,7 +279,6 @@ private:
   // Above a healthy confirm; a needless reset still fits the driver's first-read bound
   static constexpr int kStopMessageConfirmCycles = 125;
   std::atomic<bool> connected_notification_sent_{false};
-  bool last_sent_move_enable_ = false;
 
   // Let the RSI program end before the interpreter is stopped, about 50 ms
   static constexpr int kRsiCancelHoldCycles = 12;

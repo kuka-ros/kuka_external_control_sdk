@@ -652,9 +652,9 @@ bool Client::ReceiveTelegram(int tick, bool & connected)
 void Client::SendTelegram()
 {
   using Publisher = os::core::udp::communication::Publisher;
-  if (udp_publisher_->Send(write_buffer_, kMXABufferSize) == Publisher::ErrorCode::kSuccess)
+  if (udp_publisher_->Send(write_buffer_, kMXABufferSize) != Publisher::ErrorCode::kSuccess)
   {
-    last_sent_move_enable_ = mxa_wrapper_.moveEnableSent();
+    event_handler_->OnError("Keep-alive thread: failed to send mxA telegram");
   }
 }
 
@@ -785,7 +785,6 @@ void Client::DispatchStatusUpdate(std::optional<StatusUpdate> & last_dispatched_
   status_update.brake_test_requested_ = mxa_wrapper_.brakeTestRequested();
   status_update.brake_test_warning_ = mxa_wrapper_.brakeTestWarning();
   status_update.stop_message_active_ = mxa_wrapper_.stopMessageActive();
-  status_update.move_enable_sent_ = last_sent_move_enable_;
   if (!last_dispatched_status || status_update != *last_dispatched_status)
   {
     status_update_handler_->OnStatusUpdateReceived(status_update);
@@ -872,8 +871,7 @@ Client::OperationUpdate Client::AdvanceStartupOperation(DispatcherStartup & star
 {
   OperationUpdate update;
   const auto settings = startup.rsi_settings;
-  const bool brake_test =
-    startup.purpose == DispatcherStartup::Purpose::BRAKE_TEST;
+  const bool brake_test = startup.purpose == DispatcherStartup::Purpose::BRAKE_TEST;
   const auto result = AdvanceDispatcherStartup(startup);
   if (brake_test && result.block_state == BLOCKSTATE::ERROR)
   {
