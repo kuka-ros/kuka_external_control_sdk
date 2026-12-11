@@ -233,12 +233,7 @@ Status Client::RequestRsiCancel()
 {
   std::lock_guard<std::mutex> lock(state_mutex_);
   std::shared_ptr<CancelOperation> operation;
-  const auto status = RequestRsiCancelHelper(operation);
-  if (status.return_code == ReturnCode::OK)
-  {
-    rsi_stop_required_ = false;
-  }
-  return status;
+  return RequestRsiCancelHelper(operation);
 }
 
 Status Client::RequestRsiCancelHelper(std::shared_ptr<CancelOperation> & operation)

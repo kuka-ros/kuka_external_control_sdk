@@ -578,6 +578,8 @@ TEST_F(MxaRsiStart, AcceptsControllerTelegramAndClearsUnusedPadding)
 
 TEST_F(MxaRsiStart, AbortedCancelEndsWithRecoveryRequired)
 {
+  StartRsi();
+  Cycles(5);
   ASSERT_EQ(client_.RequestRsiCancel().return_code, kuka::external::control::ReturnCode::OK);
   Cycles(Client::kRsiCancelHoldCycles + 1);
   ASSERT_EQ(cancels_.size(), 1u);
@@ -587,6 +589,7 @@ TEST_F(MxaRsiStart, AbortedCancelEndsWithRecoveryRequired)
   EXPECT_FALSE(client_.mxa_wrapper_.mxa_tech_function_s_.EXECUTECMD);
   EXPECT_TRUE(std::holds_alternative<Client::RecoveryRequired>(client_.operation_));
   EXPECT_FALSE(client_.IsRsiCancelled());
+  EXPECT_TRUE(client_.RsiStopRequired());
   ASSERT_EQ(handler_->errors.size(), 1u);
   EXPECT_NE(handler_->errors.front().find("aborted"), std::string::npos);
 }
@@ -684,13 +687,16 @@ TEST_F(MxaRsiStart, CancelIsFinishedByTheKeepAliveThread)
   ASSERT_EQ(issued_.size(), 1u);
 
   client_.RequestRsiCancel();
+  EXPECT_TRUE(client_.RsiStopRequired());
   Cycles(Client::kRsiCancelHoldCycles - 1);
   EXPECT_TRUE(cancels_.empty()) << "cancelled inside the hold";
   EXPECT_FALSE(client_.IsRsiCancelled());
+  EXPECT_TRUE(client_.RsiStopRequired());
   Cycles(5);
 
   ASSERT_EQ(cancels_.size(), 1u);
   EXPECT_TRUE(client_.IsRsiCancelled());
+  EXPECT_FALSE(client_.RsiStopRequired());
   EXPECT_FALSE(CancelPending());
   EXPECT_TRUE(std::holds_alternative<Client::Idle>(client_.operation_));
   EXPECT_FALSE(KRC_AXISGROUPREFARR[kAxisGroup].AUTEXTCONTROL.MOVE_ENABLE);
