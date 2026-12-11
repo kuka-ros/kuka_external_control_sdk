@@ -38,6 +38,7 @@ struct StatusUpdate
     robot_stopped_ = false;
     brake_test_requested_ = false;
     brake_test_warning_ = false;
+    stop_message_active_ = false;
   }
 
   bool operator==(const StatusUpdate & other) const noexcept
@@ -45,32 +46,48 @@ struct StatusUpdate
     return std::tie(
              control_mode_, cycle_time_, drives_powered_, emergency_stop_, guard_stop_, in_motion_,
              motion_possible_, operation_mode_, robot_stopped_, brake_test_requested_,
-             brake_test_warning_) ==
+             brake_test_warning_, stop_message_active_) ==
            std::tie(
              other.control_mode_, other.cycle_time_, other.drives_powered_, other.emergency_stop_,
              other.guard_stop_, other.in_motion_, other.motion_possible_, other.operation_mode_,
-             other.robot_stopped_, other.brake_test_requested_, other.brake_test_warning_);
+             other.robot_stopped_, other.brake_test_requested_, other.brake_test_warning_,
+             other.stop_message_active_);
   }
 
   bool operator!=(const StatusUpdate & other) const noexcept { return !(*this == other); }
 
+  // Requested RSI settings for the current startup or program; otherwise unspecified.
   ControlMode control_mode_;
   CycleTime cycle_time_;
   bool drives_powered_;
   bool emergency_stop_;
   bool guard_stop_;
   bool in_motion_;
+  // mxA: $PRO_ACT, the robot interpreter program is active
   bool motion_possible_;
   OperationMode operation_mode_;
   bool robot_stopped_;
+  // mxA BRAKETEST_REQ_INT: the controller requests a brake test
   bool brake_test_requested_;
+  // mxA BRAKETEST_WARN
   bool brake_test_warning_;
+  // mxA $STOPMESS: a stop message is active on the controller
+  bool stop_message_active_;
 };
 
 class IStatusUpdateHandler
 {
 public:
+  virtual ~IStatusUpdateHandler() = default;
   virtual void OnStatusUpdateReceived(const StatusUpdate & response) = 0;
+
+  // The mxA client calls this on its keep-alive thread for every received
+  // telegram, before the status update and whether or not the status changed.
+  // Runs on the keep-alive thread: must not block or throw
+  virtual void OnTelegramReceived()
+  {
+    // Optional hook: handlers that only consume changed status updates need no per-telegram work.
+  }
 };
 
 }  // namespace kuka::external::control::kss

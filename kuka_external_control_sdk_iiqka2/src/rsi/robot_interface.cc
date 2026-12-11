@@ -139,6 +139,20 @@ Status Robot::ReceiveMotionState(std::chrono::milliseconds receive_request_timeo
 
 BaseControlSignal & Robot::GetControlSignal() { return control_signal_; }
 
+Status Robot::PrepareRsiSession(std::chrono::steady_clock::time_point deadline)
+{
+  if (std::chrono::steady_clock::now() >= deadline)
+  {
+    return {ReturnCode::TIMEOUT, "RSI session preparation deadline already passed"};
+  }
+  control_signal_.Reset();
+  if (!endpoint_.DiscardRequestsUntil(deadline))
+  {
+    return {ReturnCode::ERROR, "Could not discard pending RSI requests before starting"};
+  }
+  return {ReturnCode::OK};
+}
+
 Status Robot::ResetControlSignal()
 {
   if (control_signal_.InitialPositionsSet())

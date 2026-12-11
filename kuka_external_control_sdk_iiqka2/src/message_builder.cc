@@ -16,7 +16,9 @@
 
 #include <cerrno>
 #include <chrono>
+#include <cinttypes>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
@@ -1298,8 +1300,7 @@ std::optional<std::string_view> ControlSignal::CreateXMLString(
           return std::nullopt;
         }
         std::array<char, 32> ipoc_buf;
-        if (const int ret = std::snprintf(
-              ipoc_buf.data(), ipoc_buf.size(), "%llu", static_cast<unsigned long long>(last_ipoc));
+        if (const int ret = std::snprintf(ipoc_buf.data(), ipoc_buf.size(), "%" PRIu64, last_ipoc);
             ret < 0 || ret >= static_cast<int>(ipoc_buf.size()))
         {
           return std::nullopt;

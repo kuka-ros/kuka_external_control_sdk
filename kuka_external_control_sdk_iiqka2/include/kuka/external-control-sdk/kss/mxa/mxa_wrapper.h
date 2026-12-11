@@ -16,6 +16,7 @@
 #define KUKA__EXTERNAL_CONTROL_SDK__KSS__MXA__MXA_WRAPPER_H_
 
 #include <array>
+#include <cstdint>
 #include "kuka/external-control-sdk/kss/brake_test.h"
 #include "mxAutomation.h"
 
@@ -108,11 +109,12 @@ public:
   {
     mxa_init_.OnCycle();
 
-    if (!mxa_aut_ext_.PERI_RDY)
+    if (!drive_off_needs_output_ && !KRC_AXISGROUPREFARR[DEFAULT_AXISGROUP_ID].AUTEXTSTATE.PERI_RDY)
     {
       mxa_aut_ext_.DRIVES_OFF = true;
     }
     mxa_aut_ext_.OnCycle();
+    drive_off_needs_output_ = false;
 
     // Set constant override
     mxa_set_override_.OVERRIDE = 100;
@@ -127,12 +129,14 @@ public:
   // Start robot interpreter of mxA
   BLOCKRESULT startMxAServer()
   {
+    // KRC_AUTOSTART confirms with its own pulse. Another pulse train ORed into
+    // CONF_MESS can keep the bit high through the confirm, and the KRC needs an edge
+    krc_error_.MESSAGERESET = false;
+    mxa_aut_ext_.CONF_MESS = false;
     mxa_aut_ext_.MOVE_ENABLE = true;
+    // KRC_AUTOSTART checks the written MOVE_ENABLE, which a cancel left off this cycle
+    mxa_aut_ext_.OnCycle();
 
-    // Reset execute flag for every new sever start, as after cancel it might
-    // not get reset
-    mxa_tech_function_m_.EXECUTECMD = false;
-    mxa_tech_function_m_.OnCycle();
     if (mxa_auto_start_.RESETVALID)
     {
       mxa_auto_start_.EXECUTERESET = true;
@@ -146,17 +150,59 @@ public:
       mxa_auto_start_.OnCycle();
       return BLOCKRESULT(error_id);
     }
-    else if (mxa_auto_start_.DONE)
+    // The reset only runs while the dispatcher is stopped, so a running
+    // dispatcher with no reset in flight is already started
+    else if (mxa_auto_start_.DONE || (!mxa_auto_start_.EXECUTERESET && mxa_auto_start_.DISPACTIVE))
     {
       mxa_auto_start_.EXECUTERESET = false;
       mxa_auto_start_.OnCycle();
-      // Reset message reset flag after successful server start to avoid getting
-      // it stuck
-      krc_error_.MESSAGERESET = false;
-      mxa_aut_ext_.CONF_MESS = false;
       return BLOCKRESULT(BLOCKSTATE(BLOCKSTATE::DONE));
     }
     return BLOCKRESULT(BLOCKSTATE(BLOCKSTATE::ACTIVE));
+  }
+
+  // Abandon a dispatcher start in flight, so the next start runs KRC_AUTOSTART from the beginning
+  void stopAutoStart()
+  {
+    mxa_auto_start_.EXECUTERESET = false;
+    mxa_auto_start_.OnCycle();
+  }
+
+  // KRC_AUTOSTART is confirming a stop message; a message that needs a program reset stays here
+  bool autoStartConfirmingStopMessage() const
+  {
+    return mxa_auto_start_.EXECUTERESET && mxa_auto_start_.State() == AUTOSTART_STATE_CONFMESS;
+  }
+
+  // Abandon a cancel that was not reported in time
+  void stopCancel()
+  {
+    mxa_tech_function_s_.EXECUTECMD = false;
+    mxa_tech_function_s_.OnCycle();
+  }
+
+  bool cancelCommandPending() const
+  {
+    return mxa_tech_function_s_.EXECUTECMD && mxa_tech_function_s_.ORDERID != 0;
+  }
+
+  bool cancelOwnsCommandSlot() const
+  {
+    const auto & command = KRC_AXISGROUPREFARR[DEFAULT_AXISGROUP_ID].COMMAND;
+    return cancelCommandPending() && command.ORDERID == mxa_tech_function_s_.ORDERID;
+  }
+
+  bool commandSlotOccupied() const
+  {
+    const auto & command = KRC_AXISGROUPREFARR[DEFAULT_AXISGROUP_ID].COMMAND;
+    return command.ORDERID != 0 || command.COMMANDID != 0;
+  }
+
+  // Drop the execute flag so the next processRSI call makes a new rising edge
+  void resetRSI()
+  {
+    mxa_tech_function_m_.EXECUTECMD = false;
+    mxa_tech_function_m_.OnCycle();
   }
 
   // Only works with Techfunction extension
@@ -177,11 +223,25 @@ public:
       mxa_tech_function_s_.OnCycle();
       return BLOCKRESULT(error_id);
     }
-    else if (mxa_tech_function_s_.DONE)
+    // The direct-execute block can report DONE on acknowledgment even if the same
+    // telegram says the controller aborted the order.
+    MXA_GETORDERSTATE cancel_order;
+    cancel_order.AXISGROUPIDX = mxa_tech_function_s_.AXISGROUPIDX;
+    cancel_order.ORDERID = mxa_tech_function_s_.ORDERID;
+    if (cancel_order.ORDERID != 0)
     {
-      mxa_tech_function_s_.EXECUTECMD = false;
-      mxa_tech_function_s_.OnCycle();
-      return BLOCKRESULT(BLOCKSTATE(BLOCKSTATE::DONE));
+      cancel_order.OnCycle();
+    }
+    constexpr int kAbortedOrderState = 8;
+    if (mxa_tech_function_s_.ABORTED || cancel_order.ORDERSTATE == kAbortedOrderState)
+    {
+      stopCancel();
+      return BLOCKRESULT(BLOCKSTATE::ABORTED);
+    }
+    if (mxa_tech_function_s_.DONE)
+    {
+      stopCancel();
+      return BLOCKRESULT(BLOCKSTATE::DONE);
     }
     return BLOCKRESULT(BLOCKSTATE(BLOCKSTATE::ACTIVE));
   }
@@ -323,15 +383,18 @@ public:
 
     if (mxa_tech_function_m_.ERROR)
     {
-      const auto error_id = mxa_tech_function_m_.ERRORID;
-      mxa_tech_function_m_.EXECUTECMD = false;
-      mxa_tech_function_m_.OnCycle();
+      const auto error_id = static_cast<int>(mxa_tech_function_m_.ERRORID);
+      resetRSI();
       return BLOCKRESULT(error_id);
+    }
+    else if (mxa_tech_function_m_.ABORTED)
+    {
+      resetRSI();
+      return BLOCKRESULT(BLOCKSTATE(BLOCKSTATE::ABORTED));
     }
     else if (mxa_tech_function_m_.DONE)
     {
-      mxa_tech_function_m_.EXECUTECMD = false;
-      mxa_tech_function_m_.OnCycle();
+      resetRSI();
       return BLOCKRESULT(BLOCKSTATE(BLOCKSTATE::DONE));
     }
     return BLOCKRESULT(BLOCKSTATE(BLOCKSTATE::ACTIVE));
@@ -412,6 +475,8 @@ public:
 
   bool robotStopped() const { return mxa_aut_ext_.ROB_STOPPED; }
 
+  bool stopMessageActive() const { return mxa_aut_ext_.STOPMESS; }
+
   bool brakeTestRequested() const
   {
     return KRC_AXISGROUPREFARR[DEFAULT_AXISGROUP_ID].AUTEXTSTATE.BRAKETEST_REQ_INT;
@@ -458,15 +523,28 @@ public:
   {
     mxa_aut_ext_.DRIVES_ON = false;
     mxa_aut_ext_.DRIVES_OFF = false;
+    drive_off_needs_output_ = true;
+  }
+
+  void moveDisableAndDrivesOff()
+  {
+    moveDisable();
+    drivesOff();
+    mxa_aut_ext_.OnCycle();
+    drive_off_needs_output_ = false;
+    // The block only sets this output; discard any drive-on request from earlier in the cycle.
+    KRC_AXISGROUPREFARR[DEFAULT_AXISGROUP_ID].AUTEXTCONTROL.DRIVESON = false;
   }
 
   void drivesOn()
   {
     mxa_aut_ext_.DRIVES_ON = true;
     mxa_aut_ext_.DRIVES_OFF = true;
+    drive_off_needs_output_ = false;
   }
 
 private:
+  bool drive_off_needs_output_ = false;
   KRC_READAXISGROUP krc_read_;
   KRC_WRITEAXISGROUP krc_write_;
   KRC_INITIALIZE mxa_init_;
@@ -495,6 +573,7 @@ private:
   TechFunctionParams synchronous_params_{};
 
   static constexpr int DEFAULT_AXISGROUP_ID = 1;
+  static constexpr int AUTOSTART_STATE_CONFMESS = 3;
 };
 }  // namespace kuka::external::control::kss::mxa
 

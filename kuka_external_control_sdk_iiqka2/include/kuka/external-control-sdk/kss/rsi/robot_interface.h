@@ -56,6 +56,9 @@ public:
 
   BaseControlSignal & GetControlSignal() override;
   Status ResetControlSignal() override;
+  // An already-expired deadline leaves the session unchanged. Once preparation begins, it resets
+  // the control signal and may discard pending requests even if draining fails.
+  Status PrepareRsiSession(std::chrono::steady_clock::time_point deadline);
   BaseMotionState & GetLastMotionState() override;
 
   // TODO(Svastits) add to documentation that other commands could come in between the Stop and
@@ -65,6 +68,9 @@ public:
 
   // Extension methods not supported by plain RSI
   virtual Status CancelRsiProgram() { return {ReturnCode::UNSUPPORTED, error_text}; }
+  // Non-blocking form of CancelRsiProgram: request, then poll for completion
+  virtual Status RequestRsiProgramCancel() { return {ReturnCode::UNSUPPORTED, error_text}; }
+  virtual bool IsRsiProgramCancelled() const { return false; }
   virtual Status TurnOnDrives() { return {ReturnCode::UNSUPPORTED, error_text}; }
   virtual Status TurnOffDrives() { return {ReturnCode::UNSUPPORTED, error_text}; }
   virtual Status SetImpedance(const std::vector<double> &, const std::vector<double> &)

@@ -46,7 +46,7 @@ repos:
         stages: [commit]
         entry: env AMENT_CPPCHECK_ALLOW_SLOW_VERSIONS=TRUE ament_cppcheck
         language: system
-        args: ["--language=c++"]
+        args: ["--language=c++", "--libraries=googletest"]
         files: \.(h\+\+|h|hh|hxx|hpp|cuh|c|cc|cpp|cu|c\+\+|cxx|tpp|txx)$
 
   - repo: local

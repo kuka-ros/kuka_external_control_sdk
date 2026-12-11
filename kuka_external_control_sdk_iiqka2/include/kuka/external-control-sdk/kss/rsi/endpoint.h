@@ -48,6 +48,8 @@ public:
   bool IsRequestActive();
 
   void Reset();
+  // Requires successful Setup(). Returns false on timeout or socket error.
+  bool DiscardRequestsUntil(std::chrono::steady_clock::time_point deadline);
 
 private:
   void EmptyBuffer();

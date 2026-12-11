@@ -24,6 +24,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <variant>
 #include <vector>
 
 #include "kuka/external-control-sdk/common/irobot.h"
@@ -37,7 +38,9 @@
 namespace kuka::external::control::kss::mxa
 {
 
-// Class for communicating with the KRC via MXA
+// Class for communicating with the KRC via MXA. The mxA blocks keep their link
+// state in one process-wide axis group array, so only one Client may be set up
+// in a process at a time; Setup refuses a second one
 class Client
 {
 public:
@@ -48,18 +51,25 @@ public:
   // Initiates MXA connection and starts keep-alive thread
   Status Setup();
 
-  // Starts RSI unless a brake test or its cleanup cancellation is pending.
+  // Starts RSI unless another start, active RSI program, or conflicting operation is pending.
   Status StartRSI(ControlMode control_mode, CycleTime cycle_time);
 
-  // Cancels RSI program and calls ResetRSI
+  // Waits up to one second; returns ERROR if the controller rejects cancellation.
   Status CancelRSI();
 
-  // Sends per-axis impedance (stiffness/damping) to the KRC via a techfunction.
-  // Rejected while RSI is active, as the controller locks the values then.
-  Status SetImpedance(const std::vector<double> & stiffness, const std::vector<double> & damping);
+  // Starts cancellation on the keep-alive thread and returns at once. Poll
+  // IsRsiCancelled; terminal errors are reported through EventHandler::OnError.
+  // Retry cancellation after handling an error.
+  Status RequestRsiCancel();
 
-  // Reset class to be able to start RSI again
-  void ResetRSI();
+  // True once the requested cancel is done and the client is reset
+  bool IsRsiCancelled() const;
+
+  // True if the robot interface still needs to send an RSI stop and cancel.
+  bool RsiStopRequired() const;
+
+  // Sends per-axis impedance to the KRC while the mxA client is connected and idle.
+  Status SetImpedance(const std::vector<double> & stiffness, const std::vector<double> & damping);
 
   // Turn on drives
   void TurnOnDrives();
@@ -75,7 +85,7 @@ public:
   Status RegisterStatusUpdateHandler(std::unique_ptr<IStatusUpdateHandler> && handler);
 
   // Dispatcher startup failures end the attempt with ERROR and its error code.
-  // Dispatcher startup continues to retry independently of the brake-test status.
+  // Startup is not retried automatically; no new start is accepted while cleanup is pending.
   Status RequestBrakeTest();
 
   // Clear a finished brake-test status, including a startup error.
@@ -84,13 +94,126 @@ public:
   BrakeTestStatus GetBrakeTestStatus() const;
 
 private:
+  struct CancelOperation
+  {
+    std::optional<BLOCKRESULT> result;
+  };
+
+  struct Idle
+  {
+    std::shared_ptr<CancelOperation> completed_cancel;
+  };
+  struct RsiSettings
+  {
+    ControlMode control_mode = ControlMode::UNSPECIFIED;
+    CycleTime cycle_time = CycleTime::UNSPECIFIED;
+  };
+  struct DispatcherStartup
+  {
+    enum class Purpose
+    {
+      RSI,
+      BRAKE_TEST
+    };
+
+    enum class Phase
+    {
+      REQUESTED,
+      RESETTING_PROGRAM,
+      WAITING_FOR_DISPATCHER,
+      STARTING
+    };
+
+    DispatcherStartup() : purpose(Purpose::BRAKE_TEST) {}
+    explicit DispatcherStartup(RsiSettings settings) : purpose(Purpose::RSI), rsi_settings(settings)
+    {
+    }
+
+    Purpose purpose = Purpose::BRAKE_TEST;
+    std::optional<RsiSettings> rsi_settings;
+    Phase phase = Phase::REQUESTED;
+    int pre_start_cycles = 0;
+    int stop_message_cycles = 0;
+    bool stop_message_reset_used = false;
+    bool advanced = false;
+  };
+  struct RsiProgram
+  {
+    enum class Phase
+    {
+      STARTING,
+      SAMPLING,
+      COMPLETE
+    };
+    RsiSettings settings;
+    Phase phase = Phase::STARTING;
+  };
+  struct ApplyingImpedance
+  {
+    std::vector<float> stiffness;
+    std::vector<float> damping;
+    std::optional<Status> result;
+    bool withdrawn = false;
+  };
+  struct BrakeTesting
+  {
+    BrakeTestStatus status{BrakeTestState::PREPARING, 0};
+    int inactive_dispatcher_cycles = 0;
+  };
+  struct Cancelling
+  {
+    std::shared_ptr<CancelOperation> operation;
+    int hold_cycles;
+    std::chrono::steady_clock::time_point deadline;
+  };
+  // A distinct variant alternative for operations that failed and require explicit recovery.
+  struct RecoveryRequired
+  {
+    bool cancel_order_pending = false;
+  };
+  using Operation = std::variant<
+    Idle, ApplyingImpedance, DispatcherStartup, RsiProgram, BrakeTesting, Cancelling,
+    RecoveryRequired>;
+
+  struct OperationUpdate
+  {
+    bool sampling_started = false;
+    const char * startup_error = nullptr;
+    bool rsi_stopped = false;
+    std::string rsi_error;
+    std::optional<BLOCKRESULT> cancel_result;
+  };
+
   // Start keep-alive thread
   void StartKeepAliveThread();
 
-  std::optional<int> CheckRosRuntimeVersion(mxAWrapper::VersionResult & version_result);
+  bool ReceiveTelegram(int tick, bool & connected);
+  void SendTelegram();
+  void ApplyDriveRequest();
 
-  void UpdateBrakeTestStatus(
-    BrakeTestStatus previous_status, const std::optional<BLOCKRESULT> & startup_result);
+  void ProcessMxaCycle();
+
+  void ReportMxaError(int error_code, int runtime_major_version);
+
+  void DispatchStatusUpdate(std::optional<StatusUpdate> & last_dispatched_status);
+
+  void AdvanceOperation(bool connected = true);
+
+  // These state transitions require state_mutex_.
+  OperationUpdate AdvanceStartupOperation(DispatcherStartup & startup);
+  BLOCKRESULT AdvanceDispatcherStartup(DispatcherStartup & startup);
+  BLOCKRESULT ResetProgramBeforeStart(DispatcherStartup & startup);
+  void AbandonDispatcherStartup();
+  void AdvanceImpedance(ApplyingImpedance & impedance, bool connected);
+  OperationUpdate AdvanceRsiProgram(RsiProgram & program);
+  void AdvanceBrakeTest(BrakeTesting & test);
+  std::optional<BLOCKRESULT> AdvanceCancellation(Cancelling & cancelling, bool connected);
+  void FinishBrakeTest(BrakeTestStatus status);
+  void BeginProgramCancellation(int hold_cycles);
+  Status RequestRsiCancelHelper(std::shared_ptr<CancelOperation> & operation);
+  bool BrakeTestActive() const;
+
+  std::optional<int> CheckRosRuntimeVersion(mxAWrapper::VersionResult & version_result);
 
   // UDP communication
   std::unique_ptr<os::core::udp::communication::Publisher> udp_publisher_;
@@ -120,49 +243,52 @@ private:
   //------------------------------
 
   // Byte arrays for the communication
+  // Controller telegrams contain 254 bytes; some peers pad them to 256.
+  static constexpr int kMXAMinTelegramSize = 254;
   static constexpr int kMXABufferSize = 256;
   PLCIEC::BYTE read_buffer_[kMXABufferSize];
   PLCIEC::BYTE write_buffer_[kMXABufferSize];
 
   mxAWrapper mxa_wrapper_;
+  enum class DriveRequest
+  {
+    NONE,
+    ON,
+    OFF
+  };
+  std::atomic<DriveRequest> drive_request_{DriveRequest::NONE};
 
-  std::atomic<bool> start_cmd_dispatcher_{false};
-  std::atomic<bool> start_rsi_{false};
-  std::atomic<bool> rsi_started_{false};
-  std::atomic<bool> rsi_started_notification_sent_{false};
+  // A $CORRECTION stop is cleared only by a program reset, so the dispatcher
+  // start cancels the program first after a new or a lost link
+  std::atomic<bool> reset_before_start_{false};
+  // Shared by API callers and the keep-alive thread.
+  mutable std::mutex state_mutex_;
+  Operation operation_{Idle{}};
+  bool rsi_stop_required_ = false;
+  bool link_connected_ = false;
+  BrakeTestStatus last_brake_test_result_{};
+  bool abandon_dispatcher_start_ = false;
+  // Above the longest cancel seen on hardware
+  static constexpr int kPreStartCancelTimeoutCycles = 125;
+  static constexpr int kDispatcherFreeTimeoutCycles = 125;
+  static constexpr int kDispatcherStillActiveError = -1;
+  static constexpr int kCommandSlotOccupiedError = -2;
+  static constexpr int kBrakeTestDispatcherInactiveError = -4;
+  // Above a healthy confirm; a needless reset still fits the driver's first-read bound
+  static constexpr int kStopMessageConfirmCycles = 125;
   std::atomic<bool> connected_notification_sent_{false};
 
-  std::atomic<bool> cancel_requested_{false};
-  bool cancelled_{false};
-  std::mutex cancel_finished_mutex_;
-  std::condition_variable cancel_finished_cv_;
+  // Let the RSI program end before the interpreter is stopped, about 50 ms
+  static constexpr int kRsiCancelHoldCycles = 12;
+  // Bounds blocking operations and wakes their callers.
+  std::condition_variable operation_finished_cv_;
+  static constexpr std::chrono::milliseconds kCancelTimeout{1000};
 
-  void SetToCancelled();
-
-  bool ProcessImpedance(bool connected);
-
-  // Impedance request handshake between the caller and the keep-alive thread
   static constexpr std::chrono::seconds kImpedanceTimeout{2};
-  bool impedance_connected_{false};
-  bool impedance_reset_pending_{false};
-  bool set_impedance_requested_{false};
-  bool set_impedance_finished_{false};
-  ReturnCode set_impedance_result_{ReturnCode::ERROR};
-  int set_impedance_error_code_{0};
-  std::mutex set_impedance_mutex_;
-  std::condition_variable set_impedance_finished_cv_;
-  std::vector<float> impedance_stiffness_;
-  std::vector<float> impedance_damping_;
 
   std::unique_ptr<IEventHandlerExtension> event_handler_extension_;
 
   std::unique_ptr<IStatusUpdateHandler> status_update_handler_;
-
-  std::mutex brake_test_mutex_;
-  std::atomic<BrakeTestStatus> brake_test_status_{};
-
-  CycleTime cycle_time_ = CycleTime::UNSPECIFIED;
-  ControlMode control_mode_ = ControlMode::UNSPECIFIED;
 
   int active_error_code_ = 0;
 

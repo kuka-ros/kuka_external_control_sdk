@@ -45,9 +45,97 @@ However, there are methods that are only available for iiQKA.OS2 with mxA:
 
 All other methods work as described in the generic `IRobot` interface description.
 
-With mxAutomation, apply per-axis stiffness and damping with `SetImpedance()` before starting joint impedance control. The controller rejects an impedance start without valid settings and clears those settings after a normal impedance session. Apply them again before restarting. The SDK rejects overlapping `SetImpedance()` requests.
+### mxA connection and recovery
 
-`SetImpedance()` requires an mxAutomation connection and waits up to two seconds for acknowledgement. If the connection drops during the request or acknowledgement times out, the SDK returns `TIMEOUT`. A timeout does not confirm whether the controller applied a command that was already transmitted.
+The mxA function blocks share process-wide axis-group state, which is reset during
+client setup while preserving order IDs. Multiple clients in one process are not
+isolated from this shared state. After a new or interrupted link, starting the
+dispatcher may cancel the robot program to clear a stop; it does not resume
+interrupted motion.
+
+If the old dispatcher remains active or the command slot is still occupied
+after the program reset and its bounded wait, RSI startup reports an error
+through the event handler and requires recovery. After handling the controller
+condition, retry cancellation through
+the robot interface before requesting another start. For a brake test, this
+timeout is reported as `ERROR` with SDK error code `-1` (dispatcher still
+active) or `-2` (command slot still occupied) and runs brake-test cleanup.
+
+After the SDK has notified a handler with `OnConnected()`, a receive timeout
+after the startup grace period triggers `OnDisconnected()`, even if an earlier
+receive in the grace period contained only invalid datagrams. The next
+initialized receive cycle reports `OnConnected()` again.
+
+If `KRC_AUTOSTART` remains in its stop-message confirmation state for 125 keep-alive
+cycles, the client requests one program reset before retrying dispatcher startup.
+This fallback handles latched stops such as `$CORRECTION`, which confirmation alone
+may not clear. The counter resets when the confirmation state ends, and the fallback
+is limited to once per start attempt. At a 4 ms telegram cadence, 125 cycles is
+approximately 500 ms.
+
+The application must bound its wait for the first RSI packet; an unacknowledged
+or aborted start is not automatically retried.
+
+The mxA client advances one operation at a time: idle, impedance setup,
+dispatcher startup for RSI or a brake test, RSI operation, brake testing,
+cancellation, or recovery. RSI startup carries the requested control mode and
+cycle time into the RSI operation. A second RSI start is rejected while startup
+is pending or the RSI program is active. Status updates report those requested
+settings while RSI startup or the RSI program is the current operation;
+otherwise both are unspecified. They are not controller-confirmed settings. Link health is
+tracked separately; a receive timeout arms the program reset before the next
+dispatcher start. Status dispatch remains before output-buffer generation.
+
+`CancelRsiProgram()` waits up to one second, returning `TIMEOUT` if cancellation
+has not finished or `ERROR` if the controller rejects it. The keep-alive thread
+also expires the operation after one second, even when the link is down. A new
+start is rejected while cancellation is pending or recovery is required.
+For non-blocking use, call
+`RequestRsiProgramCancel()` and poll `IsRsiProgramCancelled()`; a terminal cancel
+error is reported through the event handler and leaves the query false. After
+handling the controller error, retry with `CancelRsiProgram()` and wait for `OK`
+before requesting new work. For non-blocking recovery, retry with
+`RequestRsiProgramCancel()` and wait for `IsRsiProgramCancelled()` to return true.
+A new operation clears the cancellation poll result without changing the result
+seen by callers already waiting on that cancellation.
+If a cancel times out after its order has been created, the client retains
+ownership of that order. Retrying cancellation resumes the same order while it
+awaits acknowledgment or command-slot release. If dispatcher startup times out
+while its pre-start cancel still owns the command slot, recovery also resumes
+that order.
+
+An mxA status handler can override `OnTelegramReceived()` to observe every
+valid-length telegram (254 bytes, optionally padded up to 256); this callback
+runs on the keep-alive thread and must not
+block or throw. Invalid-length datagrams do not refresh the link or status.
+Drive on/off requests are applied on the next valid keep-alive cycle; if both
+are requested before that cycle, the latest request wins. An explicit drive-off
+request takes precedence over the automatic rearm of the drive-off output on
+that cycle.
+
+A failed cancellation does not resume the interrupted dispatcher startup. If
+dispatcher startup fails during a brake test, the client reports the startup
+error and runs brake-test cleanup: it disables motion, requests drives off,
+and schedules program cancellation. Dispatcher startup is not retried
+automatically after this error; submit a new request after cleanup.
+If the dispatcher becomes inactive while a brake test is preparing, the client
+waits up to 125 connected keep-alive cycles. If it remains inactive, the brake
+test finishes with `ERROR` code `-4` and runs the same cleanup.
+
+### mxA joint impedance control
+
+Apply per-axis stiffness and damping with `SetImpedance()` before starting joint
+impedance control at the 4 ms RSI cycle time. The controller rejects a start
+without valid settings and clears them after a normal impedance session. Apply
+them again before restarting.
+
+`SetImpedance()` requires a connected, idle client and waits up to two seconds
+for acknowledgement. Do not call it from a keep-alive callback. While setup is
+in progress, the client rejects another
+impedance request, RSI start or cancel, and brake-test requests. If the connection
+drops or acknowledgement times out, the SDK returns `TIMEOUT` and withdraws the
+pending command. A timeout does not confirm whether the controller applied a
+command that was already transmitted.
 
 If you wish to look into the implementation, you may want to start with [`robot_interface.h`](../../kuka_external_control_sdk_iiqka2/include/kuka/external-control-sdk/kss/mxa/robot_interface.h).
 
