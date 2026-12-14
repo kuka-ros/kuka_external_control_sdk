@@ -15,7 +15,7 @@ Before configuring the system, ensure you have the following:
 
 During configuration and setup, connect your computer with iiQWorks.Sim installed to the controller using an Ethernet cable. To enable communication between the two systems, set the IP addresses of the relevant interfaces (KLI on the robot controller and the Ethernet interface on the computer) to be on the same subnet.
 
-Update the IP address in the [`rsi_ethernet.xml`](../../kuka_external_control_sdk_iiqka2/krc_setup/iiqka_os2/Config/RobotSensorInterface/Ethernet%20configuration/rsi_ethernet.xml) file with the IP address assigned to the external control computer. This informs the controller where to send data packets during each RSI cycle.
+Update the IP address in the [`rsi_ethernet.xml`](../../kuka_external_control_sdk_iiqka2/krc_setup/iiqka_os2/Config/RobotSensorInterface/default_joint_position/rsi_ethernet.xml) file with the IP address assigned to the external control computer. This informs the controller where to send data packets during each RSI cycle.
 
 ### Example network configuration
 
@@ -30,8 +30,8 @@ There are several KUKA-specific files located in the [`krc_setup/iiqka_os2`](../
 ### RSI setup
 
 1. Import the [`Program/RSI/`](../../kuka_external_control_sdk_iiqka2/krc_setup/iiqka_os2/Program/RSI/) folder to the `KRC/R1/Program` folder (in the **Program** tab in iiQWorks.Sim)
-2. Import the [`rsi_joint_pos.rsix`](../../kuka_external_control_sdk_iiqka2/krc_setup/iiqka_os2/Config/RobotSensorInterface/Context/rsi_joint_pos.rsix) file under the **Context** field in the **Home** page **Devices** tab under **Option packages > iiQKA.RobotSensorInterface**
-3. Import the [`rsi_ethernet.xml`](../../kuka_external_control_sdk_iiqka2/krc_setup/iiqka_os2/Config/RobotSensorInterface/Ethernet%20configuration/rsi_ethernet.xml) file under **Ethernet configurations** field in the **Home** page **Devices** tab under **Option packages > iiQKA.RobotSensorInterface**
+2. Import the [`rsi_joint_pos.rsix`](../../kuka_external_control_sdk_iiqka2/krc_setup/iiqka_os2/Config/RobotSensorInterface/default_joint_position/rsi_joint_pos.rsix) file under the **Context** field in the **Home** page **Devices** tab under **Option packages > iiQKA.RobotSensorInterface**
+3. Import the [`rsi_ethernet.xml`](../../kuka_external_control_sdk_iiqka2/krc_setup/iiqka_os2/Config/RobotSensorInterface/default_joint_position/rsi_ethernet.xml) file under **Ethernet configurations** field in the **Home** page **Devices** tab under **Option packages > iiQKA.RobotSensorInterface**
 
 For a more complex control scenario, including external axes or I/O, the context and Ethernet configuration files must be modified for the specific use case.
 
