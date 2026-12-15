@@ -21,6 +21,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <new>
 #include <string>
@@ -38,6 +39,7 @@ using kuka::external::control::ReturnCode;
 using kuka::external::control::kss::CycleTime;
 using kuka::external::control::kss::mxa::AxisGroupReservation;
 using kuka::external::control::kss::mxa::Client;
+using kuka::external::control::kss::mxa::mxAWrapper;
 
 namespace
 {
@@ -175,6 +177,26 @@ TEST(MxaAxisGroup, RejectsInvalidAndDuplicateReservations)
   KRC_AXISGROUPREFARR[2].AUTEXTSTATE.BRAKETEST_REQ_INT = true;
   EXPECT_TRUE(same_slot.mxa_wrapper_.brakeTestRequested());
   EXPECT_EQ(same_slot.Setup().return_code, ReturnCode::OK);
+}
+
+TEST(MxaAxisGroup, RejectsInvalidIndicesDuringConstruction)
+{
+  for (const int id : {-1, 0, 6, std::numeric_limits<int>::max()})
+  {
+    EXPECT_THROW(mxAWrapper wrapper(id), std::out_of_range);
+    auto invalid_slot = std::make_shared<AxisGroupReservation>(id);
+    EXPECT_THROW(
+      Client client("127.0.0.1", GetEphemeralUdpPort(), invalid_slot), std::out_of_range);
+  }
+}
+
+TEST(MxaAxisGroup, AcceptsFirstAndLastWrapperIndices)
+{
+  for (const int id : {1, 5})
+  {
+    mxAWrapper wrapper(id);
+    EXPECT_NO_THROW(wrapper.mxACycle());
+  }
 }
 
 TEST(MxaAxisGroup, ReservationAndOrderCounterSurviveClientRecreation)

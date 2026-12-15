@@ -14,6 +14,8 @@ a shared `mxa::AxisGroupReservation` in `Configuration::mxa_axis_group`; otherwi
 the default is slot 1. Set `Configuration::mxa_client_send_port` to select the
 local mxAutomation send port; it defaults to 1335. The controller's mxAutomation
 subscriber port remains fixed at 1336 in the SDK.
+Constructing an `mxAWrapper` or `Client` with an axis-group ID outside 1-5
+throws `std::out_of_range`.
 
 GitHub CI | SonarCloud
 ------------ | --------------

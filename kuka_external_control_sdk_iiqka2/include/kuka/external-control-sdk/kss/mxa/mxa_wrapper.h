@@ -17,6 +17,8 @@
 
 #include <array>
 #include <cstdint>
+#include <stdexcept>
+#include <type_traits>
 #include "kuka/external-control-sdk/kss/brake_test.h"
 #include "mxAutomation.h"
 
@@ -44,7 +46,7 @@ struct BLOCKRESULT
 class mxAWrapper
 {
 public:
-  explicit mxAWrapper(int axis_group_id = 1) : axis_group_id_(axis_group_id)
+  explicit mxAWrapper(int axis_group_id = 1) : axis_group_id_(checkedAxisGroupId(axis_group_id))
   {
     setAxisGroup();
     mxa_brake_test_.BUFFERMODE = 2;
@@ -73,6 +75,15 @@ public:
   }
 
 private:
+  static int checkedAxisGroupId(int axis_group_id)
+  {
+    if (axis_group_id < 1 || axis_group_id >= static_cast<int>(std::extent_v<AXIS_GROUP_REF_ARR>))
+    {
+      throw std::out_of_range("mxA axis group must be between 1 and 5");
+    }
+    return axis_group_id;
+  }
+
   void setAxisGroup()
   {
     krc_read_.AXISGROUPIDX = axis_group_id_;
