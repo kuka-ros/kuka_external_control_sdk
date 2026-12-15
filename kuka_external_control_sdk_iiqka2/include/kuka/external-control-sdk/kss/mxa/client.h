@@ -229,6 +229,7 @@ private:
   static constexpr int kRosRuntimeVersionMinor = 0;
   static constexpr int kRosRuntimeVersionRevision = 0;
   bool ros_runtime_version_checked_ = false;
+  bool ros_runtime_version_compatible_ = false;
 
   // Event handling
   std::mutex event_handler_mutex_;

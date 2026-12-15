@@ -18,6 +18,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <future>
@@ -520,6 +521,8 @@ TEST_F(MxaRsiStart, ReceiveTimeoutOnlyDisconnectsAnAnnouncedConnection)
 
   connected = true;
   client_.connected_notification_sent_ = true;
+  client_.ros_runtime_version_checked_ = true;
+  client_.ros_runtime_version_compatible_ = true;
   client_.reset_before_start_ = false;
   EXPECT_FALSE(client_.ReceiveTelegram(grace_tick, connected));
   EXPECT_TRUE(connected);
@@ -529,6 +532,8 @@ TEST_F(MxaRsiStart, ReceiveTimeoutOnlyDisconnectsAnAnnouncedConnection)
   EXPECT_FALSE(connected);
   EXPECT_EQ(events->disconnects, 1);
   EXPECT_FALSE(client_.connected_notification_sent_);
+  EXPECT_FALSE(client_.ros_runtime_version_checked_);
+  EXPECT_FALSE(client_.ros_runtime_version_compatible_);
   EXPECT_TRUE(client_.reset_before_start_);
 
   uint8_t valid[Client::kMXABufferSize] = {};
@@ -542,7 +547,127 @@ TEST_F(MxaRsiStart, ReceiveTimeoutOnlyDisconnectsAnAnnouncedConnection)
   group.CMDSTATE.ORDERIDRET = group.COMMAND.ORDERID;
   group.CMDSTATE.CMDIDRET = group.COMMAND.COMMANDID;
   client_.ProcessMxaCycle();
+  EXPECT_EQ(events->connects, 0);
+}
+
+TEST_F(MxaRsiStart, ConnectionIsAnnouncedOnlyAfterCompatibleRuntimeVersion)
+{
+  struct ConnectionEvents : kuka::external::control::kss::IEventHandlerExtension
+  {
+    void OnConnected(const kuka::external::control::kss::InitializationData &) override
+    {
+      ++connects;
+    }
+    int connects = 0;
+  };
+  auto extension = std::make_unique<ConnectionEvents>();
+  auto * events = extension.get();
+  ASSERT_EQ(
+    client_.RegisterEventHandlerExtension(std::move(extension)).return_code, ReturnCode::OK);
+
+  auto & group = KRC_AXISGROUPREFARR[kAxisGroup];
+  bool version_requested = false;
+  for (int i = 0; i < 100 && !client_.ros_runtime_version_checked_; ++i)
+  {
+    client_.ProcessMxaCycle();
+    if (!client_.ros_runtime_version_checked_)
+    {
+      EXPECT_EQ(events->connects, 0);
+    }
+    if (group.COMMAND.ORDERID != 0)
+    {
+      version_requested = version_requested || group.COMMAND.COMMANDID == 27;
+      group.CMDSTATE.ORDERIDRET = group.COMMAND.ORDERID;
+      group.CMDSTATE.CMDIDRET = group.COMMAND.COMMANDID;
+      group.CMDSTATE.STATERETURN[1].SR_ORDERID = group.COMMAND.ORDERID;
+      group.CMDSTATE.STATERETURN[1].SR_STATE = kOrderStateDone;
+      group.CMDSTATE.CMDDATARETURN[1] = 1;
+    }
+  }
+  EXPECT_TRUE(version_requested);
+  EXPECT_TRUE(client_.ros_runtime_version_checked_);
+  EXPECT_TRUE(client_.ros_runtime_version_compatible_);
   EXPECT_EQ(events->connects, 1);
+}
+
+TEST_F(MxaRsiStart, IncompatibleRuntimeVersionNeverAnnouncesConnection)
+{
+  struct ConnectionEvents : kuka::external::control::kss::IEventHandlerExtension
+  {
+    void OnConnected(const kuka::external::control::kss::InitializationData &) override
+    {
+      ++connects;
+    }
+    int connects = 0;
+  };
+  auto extension = std::make_unique<ConnectionEvents>();
+  auto * events = extension.get();
+  ASSERT_EQ(
+    client_.RegisterEventHandlerExtension(std::move(extension)).return_code, ReturnCode::OK);
+
+  auto & group = KRC_AXISGROUPREFARR[kAxisGroup];
+  for (int i = 0; i < 100 && !client_.ros_runtime_version_checked_; ++i)
+  {
+    client_.ProcessMxaCycle();
+    if (group.COMMAND.ORDERID != 0)
+    {
+      group.CMDSTATE.ORDERIDRET = group.COMMAND.ORDERID;
+      group.CMDSTATE.CMDIDRET = group.COMMAND.COMMANDID;
+      group.CMDSTATE.STATERETURN[1].SR_ORDERID = group.COMMAND.ORDERID;
+      group.CMDSTATE.STATERETURN[1].SR_STATE = kOrderStateDone;
+      group.CMDSTATE.CMDDATARETURN[1] = 2;
+    }
+  }
+  ASSERT_TRUE(client_.ros_runtime_version_checked_);
+  EXPECT_FALSE(client_.ros_runtime_version_compatible_);
+  for (int i = 0; i < 5; ++i)
+  {
+    client_.ProcessMxaCycle();
+  }
+  EXPECT_EQ(events->connects, 0);
+  EXPECT_NE(
+    std::find(
+      handler_->errors.begin(), handler_->errors.end(),
+      "ROS runtime major version mismatch between client: 1 and KRC: 2"),
+    handler_->errors.end());
+}
+
+TEST_F(MxaRsiStart, FailedRuntimeVersionReadDoesNotAnnounceConnection)
+{
+  struct ConnectionEvents : kuka::external::control::kss::IEventHandlerExtension
+  {
+    void OnConnected(const kuka::external::control::kss::InitializationData &) override
+    {
+      ++connects;
+    }
+    int connects = 0;
+  };
+  auto extension = std::make_unique<ConnectionEvents>();
+  auto * events = extension.get();
+  ASSERT_EQ(
+    client_.RegisterEventHandlerExtension(std::move(extension)).return_code, ReturnCode::OK);
+  client_.mxa_wrapper_.mxa_read_sys_var_.AXISGROUPIDX = 0;
+
+  auto & group = KRC_AXISGROUPREFARR[kAxisGroup];
+  for (int i = 0; i < 100 && !client_.ros_runtime_version_checked_; ++i)
+  {
+    client_.ProcessMxaCycle();
+    if (group.COMMAND.ORDERID != 0)
+    {
+      group.CMDSTATE.ORDERIDRET = group.COMMAND.ORDERID;
+      group.CMDSTATE.CMDIDRET = group.COMMAND.COMMANDID;
+      group.CMDSTATE.STATERETURN[1].SR_ORDERID = group.COMMAND.ORDERID;
+      group.CMDSTATE.STATERETURN[1].SR_STATE = kOrderStateDone;
+    }
+  }
+  ASSERT_TRUE(client_.ros_runtime_version_checked_);
+  EXPECT_FALSE(client_.ros_runtime_version_compatible_);
+  EXPECT_EQ(events->connects, 0);
+  EXPECT_NE(
+    std::find(
+      handler_->errors.begin(), handler_->errors.end(),
+      "Keep-alive thread error occurred with ID: 506"),
+    handler_->errors.end());
 }
 
 TEST_F(MxaRsiStart, AcceptsControllerTelegramAndClearsUnusedPadding)
