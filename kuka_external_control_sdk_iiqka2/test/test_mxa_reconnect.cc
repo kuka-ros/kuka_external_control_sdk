@@ -190,11 +190,31 @@ TEST(MxaAxisGroup, RejectsInvalidIndicesDuringConstruction)
   }
 }
 
-TEST(MxaAxisGroup, AcceptsFirstAndLastWrapperIndices)
+TEST(MxaAxisGroup, WrapperUsesItsConfiguredGroup)
 {
-  for (const int id : {1, 5})
+  for (int id = 1; id <= 5; ++id)
   {
+    for (int other = 1; other <= 5; ++other)
+    {
+      KRC_AXISGROUPREFARR[other].AUTEXTSTATE.BRAKETEST_REQ_INT = false;
+      KRC_AXISGROUPREFARR[other].COMMAND.ORDERID = 0;
+      KRC_AXISGROUPREFARR[other].COMMAND.COMMANDID = 0;
+    }
+
     mxAWrapper wrapper(id);
+    auto & group = KRC_AXISGROUPREFARR[id];
+    auto & other_group = KRC_AXISGROUPREFARR[id == 5 ? 1 : id + 1];
+    group.AUTEXTSTATE.BRAKETEST_REQ_INT = true;
+    group.COMMAND.ORDERID = 42;
+    EXPECT_TRUE(wrapper.brakeTestRequested());
+    EXPECT_TRUE(wrapper.commandSlotOccupied());
+
+    group.AUTEXTSTATE.BRAKETEST_REQ_INT = false;
+    group.COMMAND.ORDERID = 0;
+    other_group.AUTEXTSTATE.BRAKETEST_REQ_INT = true;
+    other_group.COMMAND.ORDERID = 42;
+    EXPECT_FALSE(wrapper.brakeTestRequested());
+    EXPECT_FALSE(wrapper.commandSlotOccupied());
     EXPECT_NO_THROW(wrapper.mxACycle());
   }
 }

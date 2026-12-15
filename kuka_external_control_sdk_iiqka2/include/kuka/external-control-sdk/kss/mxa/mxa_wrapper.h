@@ -18,7 +18,6 @@
 #include <array>
 #include <cstdint>
 #include <stdexcept>
-#include <type_traits>
 #include "kuka/external-control-sdk/kss/brake_test.h"
 #include "mxAutomation.h"
 
@@ -46,7 +45,8 @@ struct BLOCKRESULT
 class mxAWrapper
 {
 public:
-  explicit mxAWrapper(int axis_group_id = 1) : axis_group_id_(checkedAxisGroupId(axis_group_id))
+  explicit mxAWrapper(int axis_group_id = 1)
+  : axis_group_(axisGroupForId(axis_group_id)), axis_group_id_(axis_group_id)
   {
     setAxisGroup();
     mxa_brake_test_.BUFFERMODE = 2;
@@ -75,13 +75,13 @@ public:
   }
 
 private:
-  static int checkedAxisGroupId(int axis_group_id)
+  static AXIS_GROUP_REF & axisGroupForId(int axis_group_id)
   {
-    if (axis_group_id < 1 || axis_group_id >= static_cast<int>(std::extent_v<AXIS_GROUP_REF_ARR>))
+    if (axis_group_id < 1 || axis_group_id > 5)
     {
       throw std::out_of_range("mxA axis group must be between 1 and 5");
     }
-    return axis_group_id;
+    return KRC_AXISGROUPREFARR[axis_group_id];
   }
 
   void setAxisGroup()
@@ -127,7 +127,7 @@ public:
   {
     mxa_init_.OnCycle();
 
-    if (!drive_off_needs_output_ && !KRC_AXISGROUPREFARR[axis_group_id_].AUTEXTSTATE.PERI_RDY)
+    if (!drive_off_needs_output_ && !axis_group_.AUTEXTSTATE.PERI_RDY)
     {
       mxa_aut_ext_.DRIVES_OFF = true;
     }
@@ -206,13 +206,13 @@ public:
 
   bool cancelOwnsCommandSlot() const
   {
-    const auto & command = KRC_AXISGROUPREFARR[axis_group_id_].COMMAND;
+    const auto & command = axis_group_.COMMAND;
     return cancelCommandPending() && command.ORDERID == mxa_tech_function_s_.ORDERID;
   }
 
   bool commandSlotOccupied() const
   {
-    const auto & command = KRC_AXISGROUPREFARR[axis_group_id_].COMMAND;
+    const auto & command = axis_group_.COMMAND;
     return command.ORDERID != 0 || command.COMMANDID != 0;
   }
 
@@ -305,7 +305,7 @@ public:
     else if (mxa_read_sys_var_.DONE)
     {
       // Extract version values from return data
-      const auto & command_data = KRC_AXISGROUPREFARR[axis_group_id_].CMDSTATE.CMDDATARETURN;
+      const auto & command_data = axis_group_.CMDSTATE.CMDDATARETURN;
       result.version.major = static_cast<int>(command_data[1]);
       result.version.minor = static_cast<int>(command_data[2]);
       result.version.revision = static_cast<int>(command_data[3]);
@@ -377,7 +377,7 @@ public:
 
     mxa_tech_function_s_.EXECUTECMD = false;
     mxa_tech_function_s_.OnCycle();
-    auto & command = KRC_AXISGROUPREFARR[axis_group_id_].COMMAND;
+    auto & command = axis_group_.COMMAND;
     // The vendor block drops its execute state but can leave an unacknowledged telegram queued.
     if (command.COMMANDID == 35 && command.CMDPARINT[41] == kImpedanceTechFunctionId)
     {
@@ -495,15 +495,9 @@ public:
 
   bool stopMessageActive() const { return mxa_aut_ext_.STOPMESS; }
 
-  bool brakeTestRequested() const
-  {
-    return KRC_AXISGROUPREFARR[axis_group_id_].AUTEXTSTATE.BRAKETEST_REQ_INT;
-  }
+  bool brakeTestRequested() const { return axis_group_.AUTEXTSTATE.BRAKETEST_REQ_INT; }
 
-  bool brakeTestWarning() const
-  {
-    return KRC_AXISGROUPREFARR[axis_group_id_].AUTEXTSTATE.BRAKETEST_WARN;
-  }
+  bool brakeTestWarning() const { return axis_group_.AUTEXTSTATE.BRAKETEST_WARN; }
 
   int getOpMode() const
   {
@@ -551,7 +545,7 @@ public:
     mxa_aut_ext_.OnCycle();
     drive_off_needs_output_ = false;
     // The block only sets this output; discard any drive-on request from earlier in the cycle.
-    KRC_AXISGROUPREFARR[axis_group_id_].AUTEXTCONTROL.DRIVESON = false;
+    axis_group_.AUTEXTCONTROL.DRIVESON = false;
   }
 
   void drivesOn()
@@ -590,6 +584,7 @@ private:
   TechFunctionParams motion_params_{};
   TechFunctionParams synchronous_params_{};
 
+  AXIS_GROUP_REF & axis_group_;
   const int axis_group_id_;
   static constexpr int AUTOSTART_STATE_CONFMESS = 3;
 };
