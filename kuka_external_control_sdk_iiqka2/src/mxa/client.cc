@@ -486,6 +486,7 @@ std::optional<int> Client::CheckRosRuntimeVersion(mxAWrapper::VersionResult & ve
   if (!mxa_wrapper_.isInitialized())
   {
     ros_runtime_version_checked_ = false;
+    ros_runtime_version_compatible_ = false;
     return std::nullopt;
   }
 
@@ -503,6 +504,7 @@ std::optional<int> Client::CheckRosRuntimeVersion(mxAWrapper::VersionResult & ve
       return -1;
     }
 
+    ros_runtime_version_compatible_ = true;
     return std::nullopt;
   }
 
@@ -633,6 +635,8 @@ bool Client::ReceiveTelegram(int tick, bool & connected)
     // Ignore timeouts during the first ticks, when they are expected.
     reset_before_start_ = true;
     connected = false;
+    ros_runtime_version_checked_ = false;
+    ros_runtime_version_compatible_ = false;
     if (connected_notification_sent_.exchange(false) && event_handler_extension_)
     {
       event_handler_extension_->OnDisconnected();
@@ -655,7 +659,13 @@ void Client::ProcessMxaCycle()
 {
   int error_code = mxa_wrapper_.mxACycle();
   mxAWrapper::VersionResult version_result;
-  if (mxa_wrapper_.isInitialized() && event_handler_extension_ && !connected_notification_sent_)
+  if (const auto version_error_code = CheckRosRuntimeVersion(version_result);
+      version_error_code.has_value())
+  {
+    error_code = *version_error_code;
+  }
+
+  if (ros_runtime_version_compatible_ && event_handler_extension_ && !connected_notification_sent_)
   {
     event_handler_extension_->OnConnected(
       InitializationData(mxa_wrapper_.getNumAxes(), mxa_wrapper_.getNumExtAxes()));
@@ -666,11 +676,6 @@ void Client::ProcessMxaCycle()
     connected_notification_sent_ = false;
   }
 
-  if (const auto version_error_code = CheckRosRuntimeVersion(version_result);
-      version_error_code.has_value())
-  {
-    error_code = *version_error_code;
-  }
   ReportMxaError(error_code, version_result.version.major);
 }
 
