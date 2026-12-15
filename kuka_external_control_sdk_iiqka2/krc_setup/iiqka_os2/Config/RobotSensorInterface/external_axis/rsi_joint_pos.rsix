@@ -15,7 +15,7 @@
       </RsiObject>
       <RsiObject ObjTypeId="64" ObjType="Ethernet" ObjId="Ethernet_1">
          <Parameters>
-            <Parameter IsRuntime="false" Name="ConfigFile" ParamId="0" ParamValue="rsi_ethernet.xml" />
+            <Parameter IsRuntime="false" Name="ConfigFile" ParamId="0" ParamValue="rsi_ext_axis_ethernet.xml" />
             <Parameter Name="Timeout" ParamId="0" ParamValue="100" />
             <Parameter Name="Flag" ParamId="3" ParamValue="1" />
             <Parameter Name="Precision" ParamId="7" ParamValue="4" />
@@ -2504,7 +2504,7 @@
       </Construct>
       <Construct Name="Ethernet_1" BlueprintName="Ethernet" BlueprintCollection="RSI" Location="0,0">
          <Parameters>
-            <StringParameter Name="ConfigFile" Value="rsi_ethernet.xml" />
+            <StringParameter Name="ConfigFile" Value="rsi_ext_axis_ethernet.xml" />
             <IntParameter Name="Timeout" Value="100" />
             <IntParameter Name="Flag" Value="1" />
             <IntParameter Name="Precision" Value="4" />
