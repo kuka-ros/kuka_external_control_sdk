@@ -84,6 +84,14 @@ Client::Client(const std::string & controller_ip, int client_port)
 Client::Client(
   const std::string & controller_ip, int client_port,
   std::shared_ptr<AxisGroupReservation> axis_group)
+: Client(
+    controller_ip, client_port, std::move(axis_group), Configuration::kDefaultMxaClientSendPort)
+{
+}
+
+Client::Client(
+  const std::string & controller_ip, int client_port,
+  std::shared_ptr<AxisGroupReservation> axis_group, uint16_t client_send_port)
 : axis_group_(axis_group ? std::move(axis_group) : std::make_shared<AxisGroupReservation>(1)),
   mxa_wrapper_(axis_group_->Id())
 {
@@ -92,7 +100,7 @@ Client::Client(
   std::memset(write_buffer_, 0, sizeof(write_buffer_));
   udp_publisher_ = std::make_unique<os::core::udp::communication::Publisher>(
     os::core::udp::communication::SocketAddress(controller_ip, kMXAServerPort),
-    os::core::udp::communication::SocketAddress(kMXAClientSendPort), false);
+    os::core::udp::communication::SocketAddress(client_send_port), false);
 
   udp_subscriber_ = std::make_unique<os::core::udp::communication::Subscriber>(
     os::core::udp::communication::SocketAddress(client_port),

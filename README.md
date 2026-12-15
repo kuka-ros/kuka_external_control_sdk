@@ -11,8 +11,9 @@ produce a connection event.
 Each mxAutomation hardware interface must reserve a distinct process-local axis-group
 slot (1-5) for its lifetime, including across client recreation. SDK callers can pass
 a shared `mxa::AxisGroupReservation` in `Configuration::mxa_axis_group`; otherwise
-the default is slot 1. The SDK still uses fixed mxAutomation send port 1335 and
-controller port 1336, preventing simultaneous clients on the same host.
+the default is slot 1. Set `Configuration::mxa_client_send_port` to select the
+local mxAutomation send port; it defaults to 1335. The controller's mxAutomation
+subscriber port remains fixed at 1336 in the SDK.
 
 GitHub CI | SonarCloud
 ------------ | --------------

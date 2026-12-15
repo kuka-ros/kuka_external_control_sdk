@@ -66,6 +66,9 @@ public:
   Client(
     const std::string & controller_ip, int client_port,
     std::shared_ptr<AxisGroupReservation> axis_group);
+  Client(
+    const std::string & controller_ip, int client_port,
+    std::shared_ptr<AxisGroupReservation> axis_group, uint16_t client_send_port);
 
   ~Client();
 
@@ -241,7 +244,6 @@ private:
   std::unique_ptr<os::core::udp::communication::Subscriber> udp_subscriber_;
   static constexpr int kMXAServerPort =
     1336;  // Port on which the controller listens for MXA messages
-  static constexpr int kMXAClientSendPort = 1335;  // Port from which the client sends MXA messages
   static constexpr int kInitTimeoutTicks = 4;
   static constexpr std::chrono::milliseconds kUDPTimeoutMs{100};
 

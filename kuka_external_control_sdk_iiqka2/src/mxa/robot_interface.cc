@@ -19,7 +19,9 @@ namespace kuka::external::control::kss::mxa
 
 Robot::Robot(Configuration config)
 : kuka::external::control::kss::rsi::Robot(config),
-  client_(config.kli_ip_address, config.mxa_client_port, config.mxa_axis_group),
+  client_(
+    config.kli_ip_address, config.mxa_client_port, config.mxa_axis_group,
+    config.mxa_client_send_port),
   cycle_time_(CycleTime::UNSPECIFIED)
 {
 }

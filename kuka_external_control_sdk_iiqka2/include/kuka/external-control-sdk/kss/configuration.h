@@ -346,6 +346,10 @@ struct Configuration
 
   // Keep the reservation alive for the lifetime of the hardware interface.
   std::shared_ptr<mxa::AxisGroupReservation> mxa_axis_group;
+
+  static constexpr uint16_t kDefaultMxaClientSendPort = 1335;
+  // Local UDP port from which the client sends mxAutomation messages.
+  uint16_t mxa_client_send_port = kDefaultMxaClientSendPort;
 };
 
 }  // namespace kuka::external::control::kss
