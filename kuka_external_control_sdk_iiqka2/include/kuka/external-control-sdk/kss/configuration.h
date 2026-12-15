@@ -17,6 +17,7 @@
 
 #include <array>
 #include <chrono>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -25,6 +26,11 @@
 
 namespace kuka::external::control::kss
 {
+
+namespace mxa
+{
+class AxisGroupReservation;
+}
 
 // RSI cycle time
 enum class CycleTime : uint8_t
@@ -337,6 +343,9 @@ struct Configuration
 
   // The interface installed on the KSS robot
   InstalledInterface installed_interface = InstalledInterface::RSI_ONLY;
+
+  // Keep the reservation alive for the lifetime of the hardware interface.
+  std::shared_ptr<mxa::AxisGroupReservation> mxa_axis_group;
 };
 
 }  // namespace kuka::external::control::kss

@@ -8,6 +8,12 @@ For mxAutomation, `OnConnected` is delivered only after the ROS runtime major ve
 has been verified. A version mismatch is reported through `OnError` and does not
 produce a connection event.
 
+Each mxAutomation hardware interface must reserve a distinct process-local axis-group
+slot (1-5) for its lifetime, including across client recreation. SDK callers can pass
+a shared `mxa::AxisGroupReservation` in `Configuration::mxa_axis_group`; otherwise
+the default is slot 1. The SDK still uses fixed mxAutomation send port 1335 and
+controller port 1336, preventing simultaneous clients on the same host.
+
 GitHub CI | SonarCloud
 ------------ | --------------
 [![Build Status](https://github.com/kuka-ros/kuka_external_control_sdk/actions/workflows/industrial_ci.yml/badge.svg)](https://github.com/kuka-ros/kuka_external_control_sdk/actions/workflows/industrial_ci.yml) | [![Quality gate status](https://sonarcloud.io/api/project_badges/measure?project=kuka-ros_kuka_external_control_sdk&metric=alert_status&token=541838268065ace6b784e876d345f7cbbefa5f9a)](https://sonarcloud.io/summary/new_code?id=kuka-ros_kuka_external_control_sdk)

@@ -38,13 +38,34 @@
 namespace kuka::external::control::kss::mxa
 {
 
-// Class for communicating with the KRC via MXA. The mxA blocks keep their link
-// state in one process-wide axis group array, so only one Client may be set up
-// in a process at a time; Setup refuses a second one
+class AxisGroupReservation
+{
+public:
+  explicit AxisGroupReservation(int id);
+  ~AxisGroupReservation();
+  AxisGroupReservation(const AxisGroupReservation &) = delete;
+  AxisGroupReservation & operator=(const AxisGroupReservation &) = delete;
+
+  bool IsValid() const { return reserved_; }
+  int Id() const { return id_; }
+  // Only a client that successfully attached may detach, after its worker has stopped.
+  [[nodiscard]] bool TryAttach();
+  void Detach();
+
+private:
+  int id_;
+  bool reserved_ = false;
+  std::atomic<bool> attached_{false};
+};
+
+// Class for communicating with the KRC via MXA.
 class Client
 {
 public:
   Client(const std::string & controller_ip, int client_port);
+  Client(
+    const std::string & controller_ip, int client_port,
+    std::shared_ptr<AxisGroupReservation> axis_group);
 
   ~Client();
 
@@ -250,7 +271,9 @@ private:
   PLCIEC::BYTE read_buffer_[kMXABufferSize];
   PLCIEC::BYTE write_buffer_[kMXABufferSize];
 
+  std::shared_ptr<AxisGroupReservation> axis_group_;
   mxAWrapper mxa_wrapper_;
+  bool axis_group_attached_ = false;
   enum class DriveRequest
   {
     NONE,

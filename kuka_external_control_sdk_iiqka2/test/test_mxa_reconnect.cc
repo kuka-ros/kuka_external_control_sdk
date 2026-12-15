@@ -35,6 +35,7 @@ using kuka::external::control::ControlMode;
 using kuka::external::control::EventHandler;
 using kuka::external::control::ReturnCode;
 using kuka::external::control::kss::CycleTime;
+using kuka::external::control::kss::mxa::AxisGroupReservation;
 using kuka::external::control::kss::mxa::Client;
 
 namespace
@@ -74,6 +75,85 @@ public:
 };
 
 bool Bit(const uint8_t * telegram, int byte, int bit) { return (telegram[byte] >> bit) & 1; }
+
+TEST(MxaAxisGroup, ClientsUseIndependentStateAndSetupDoesNotResetOtherClients)
+{
+  auto first_slot = std::make_shared<AxisGroupReservation>(1);
+  auto second_slot = std::make_shared<AxisGroupReservation>(2);
+  ASSERT_TRUE(first_slot->IsValid());
+  ASSERT_TRUE(second_slot->IsValid());
+  Client first("127.0.0.1", GetEphemeralUdpPort(), first_slot);
+  Client second("127.0.0.1", GetEphemeralUdpPort(), second_slot);
+
+  auto & first_group = KRC_AXISGROUPREFARR[first_slot->Id()];
+  auto & second_group = KRC_AXISGROUPREFARR[second_slot->Id()];
+  uint8_t first_telegram[kTelegramSize] = {};
+  uint8_t second_telegram[kTelegramSize] = {};
+  second_telegram[2] = 1 << 6;
+  first.mxa_wrapper_.getmxAOutput(first_telegram);
+  second.mxa_wrapper_.getmxAOutput(second_telegram);
+  second_group.COMMAND.ORDERID = 123;
+  EXPECT_FALSE(first.mxa_wrapper_.brakeTestRequested());
+  EXPECT_TRUE(second.mxa_wrapper_.brakeTestRequested());
+
+  first_group.AUTEXTCONTROL.DRIVESON = true;
+  second_group.AUTEXTCONTROL.DRIVESON = false;
+  first.mxa_wrapper_.setmxAInput(first_telegram);
+  second.mxa_wrapper_.setmxAInput(second_telegram);
+  EXPECT_TRUE(Bit(first_telegram, 1, 6));
+  EXPECT_FALSE(Bit(second_telegram, 1, 6));
+
+  ASSERT_EQ(first.Setup().return_code, ReturnCode::OK);
+  EXPECT_TRUE(second.mxa_wrapper_.brakeTestRequested());
+  EXPECT_EQ(second_group.COMMAND.ORDERID, 123);
+}
+
+TEST(MxaAxisGroup, RejectsInvalidAndDuplicateReservations)
+{
+  EXPECT_FALSE(AxisGroupReservation(0).IsValid());
+  EXPECT_FALSE(AxisGroupReservation(6).IsValid());
+  auto slot = std::make_shared<AxisGroupReservation>(2);
+  ASSERT_TRUE(slot->IsValid());
+  auto duplicate = std::make_shared<AxisGroupReservation>(2);
+  EXPECT_FALSE(duplicate->IsValid());
+  auto first = std::make_unique<Client>("127.0.0.1", GetEphemeralUdpPort(), slot);
+  Client same_slot("127.0.0.1", GetEphemeralUdpPort(), slot);
+  EXPECT_EQ(same_slot.Setup().return_code, ReturnCode::ERROR);
+  Client duplicate_slot("127.0.0.1", GetEphemeralUdpPort(), duplicate);
+  EXPECT_EQ(duplicate_slot.Setup().return_code, ReturnCode::ERROR);
+
+  first.reset();
+  KRC_AXISGROUPREFARR[1].AUTEXTSTATE.BRAKETEST_REQ_INT = false;
+  KRC_AXISGROUPREFARR[2].AUTEXTSTATE.BRAKETEST_REQ_INT = true;
+  EXPECT_TRUE(same_slot.mxa_wrapper_.brakeTestRequested());
+  EXPECT_EQ(same_slot.Setup().return_code, ReturnCode::OK);
+}
+
+TEST(MxaAxisGroup, ReservationAndOrderCounterSurviveClientRecreation)
+{
+  const int port = GetEphemeralUdpPort();
+  auto slot = std::make_shared<AxisGroupReservation>(2);
+  ASSERT_TRUE(slot->IsValid());
+  {
+    Client first("127.0.0.1", port, slot);
+    ASSERT_EQ(first.Setup().return_code, ReturnCode::OK);
+    first.stop_requested_ = true;
+    first.keep_alive_thread_.join();
+    KRC_AXISGROUPREFARR[slot->Id()].LASTORDERID = 4321;
+  }
+  EXPECT_FALSE(AxisGroupReservation(2).IsValid());
+  {
+    Client reconnected("127.0.0.1", port, slot);
+    ASSERT_EQ(reconnected.Setup().return_code, ReturnCode::OK);
+    EXPECT_EQ(KRC_AXISGROUPREFARR[slot->Id()].LASTORDERID, 4321);
+  }
+  {
+    Client reconnected_after_shutdown("127.0.0.1", port, slot);
+    EXPECT_EQ(reconnected_after_shutdown.Setup().return_code, ReturnCode::OK);
+  }
+  slot.reset();
+  EXPECT_TRUE(AxisGroupReservation(2).IsValid());
+}
 
 void SetBit(uint8_t * telegram, int byte, int bit, bool value)
 {
