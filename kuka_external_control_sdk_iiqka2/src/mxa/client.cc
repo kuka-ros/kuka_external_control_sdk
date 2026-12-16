@@ -107,7 +107,6 @@ Client::Client(
     os::core::udp::communication::SocketAddress(), false);
 
   event_handler_ = std::make_unique<EventHandler>();
-  axis_group_attached_ = axis_group_->TryAttach();
 }
 
 Client::~Client()

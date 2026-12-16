@@ -11,7 +11,8 @@ produce a connection event.
 Each mxAutomation hardware interface must reserve a distinct process-local axis-group
 slot (1-5) for its lifetime, including across client recreation. SDK callers can pass
 a shared `mxa::AxisGroupReservation` in `Configuration::mxa_axis_group`; otherwise
-the default is slot 1. Set `Configuration::mxa_client_send_port` to select the
+the default is slot 1. A client attaches to its reservation during `Setup()`; only
+one client can be attached at a time. Set `Configuration::mxa_client_send_port` to select the
 local mxAutomation send port; it defaults to 1335. The controller's mxAutomation
 subscriber port remains fixed at 1336 in the SDK.
 Constructing an `mxAWrapper` or `Client` with an axis-group ID outside 1-5

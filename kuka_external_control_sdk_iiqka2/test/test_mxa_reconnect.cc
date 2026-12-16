@@ -166,17 +166,18 @@ TEST(MxaAxisGroup, RejectsInvalidAndDuplicateReservations)
   ASSERT_TRUE(slot->IsValid());
   auto duplicate = std::make_shared<AxisGroupReservation>(2);
   EXPECT_FALSE(duplicate->IsValid());
-  auto first = std::make_unique<Client>("127.0.0.1", GetEphemeralUdpPort(), slot);
-  Client same_slot("127.0.0.1", GetEphemeralUdpPort(), slot);
-  EXPECT_EQ(same_slot.Setup().return_code, ReturnCode::ERROR);
+  Client first("127.0.0.1", GetEphemeralUdpPort(), slot);
+  auto same_slot = std::make_unique<Client>("127.0.0.1", GetEphemeralUdpPort(), slot);
+  ASSERT_EQ(same_slot->Setup().return_code, ReturnCode::OK);
+  EXPECT_EQ(first.Setup().return_code, ReturnCode::ERROR);
   Client duplicate_slot("127.0.0.1", GetEphemeralUdpPort(), duplicate);
   EXPECT_EQ(duplicate_slot.Setup().return_code, ReturnCode::ERROR);
 
-  first.reset();
+  same_slot.reset();
   KRC_AXISGROUPREFARR[1].AUTEXTSTATE.BRAKETEST_REQ_INT = false;
   KRC_AXISGROUPREFARR[2].AUTEXTSTATE.BRAKETEST_REQ_INT = true;
-  EXPECT_TRUE(same_slot.mxa_wrapper_.brakeTestRequested());
-  EXPECT_EQ(same_slot.Setup().return_code, ReturnCode::OK);
+  EXPECT_TRUE(first.mxa_wrapper_.brakeTestRequested());
+  EXPECT_EQ(first.Setup().return_code, ReturnCode::OK);
 }
 
 TEST(MxaAxisGroup, RejectsInvalidIndicesDuringConstruction)
