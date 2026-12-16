@@ -17,6 +17,7 @@
 
 #include <array>
 #include <chrono>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -25,6 +26,11 @@
 
 namespace kuka::external::control::kss
 {
+
+namespace mxa
+{
+class AxisGroupReservation;
+}
 
 // RSI cycle time
 enum class CycleTime : uint8_t
@@ -337,6 +343,13 @@ struct Configuration
 
   // The interface installed on the KSS robot
   InstalledInterface installed_interface = InstalledInterface::RSI_ONLY;
+
+  // Pass the reservation retained by the hardware interface across reconfiguration.
+  std::shared_ptr<mxa::AxisGroupReservation> mxa_axis_group;
+
+  static constexpr uint16_t kDefaultMxaClientSendPort = 1335;
+  // Local UDP port from which the client sends mxAutomation messages.
+  uint16_t mxa_client_send_port = kDefaultMxaClientSendPort;
 };
 
 }  // namespace kuka::external::control::kss

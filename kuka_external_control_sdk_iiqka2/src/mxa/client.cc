@@ -15,6 +15,7 @@
 #include "kuka/external-control-sdk/kss/mxa/client.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstring>
 #include <exception>
@@ -31,6 +32,8 @@ namespace kuka::external::control::kss::mxa
 namespace
 {
 constexpr int kCancellationTimeoutError = -3;
+std::mutex axis_group_mutex;
+std::array<bool, 6> axis_group_in_use{};
 
 std::string CancelFailureMessage(const BLOCKRESULT & result)
 {
@@ -46,14 +49,58 @@ std::string CancelFailureMessage(const BLOCKRESULT & result)
 }
 }  // namespace
 
+AxisGroupReservation::AxisGroupReservation(int id) : id_(id)
+{
+  std::lock_guard<std::mutex> lock(axis_group_mutex);
+  if (id > 0 && id < static_cast<int>(axis_group_in_use.size()) && !axis_group_in_use[id])
+  {
+    axis_group_in_use[id] = true;
+    reserved_ = true;
+  }
+}
+
+AxisGroupReservation::~AxisGroupReservation()
+{
+  if (reserved_)
+  {
+    std::lock_guard<std::mutex> lock(axis_group_mutex);
+    axis_group_in_use[id_] = false;
+  }
+}
+
+bool AxisGroupReservation::TryAttach()
+{
+  bool expected = false;
+  return reserved_ && attached_.compare_exchange_strong(expected, true);
+}
+
+void AxisGroupReservation::Detach() { attached_ = false; }
+
 Client::Client(const std::string & controller_ip, int client_port)
+: Client(controller_ip, client_port, nullptr)
+{
+}
+
+Client::Client(
+  const std::string & controller_ip, int client_port,
+  std::shared_ptr<AxisGroupReservation> axis_group)
+: Client(
+    controller_ip, client_port, std::move(axis_group), Configuration::kDefaultMxaClientSendPort)
+{
+}
+
+Client::Client(
+  const std::string & controller_ip, int client_port,
+  std::shared_ptr<AxisGroupReservation> axis_group, uint16_t client_send_port)
+: axis_group_(axis_group ? std::move(axis_group) : std::make_shared<AxisGroupReservation>(1)),
+  mxa_wrapper_(axis_group_->Id())
 {
   // The write block sets single bits only, and the KRC reads the bits it leaves alone
   std::memset(read_buffer_, 0, sizeof(read_buffer_));
   std::memset(write_buffer_, 0, sizeof(write_buffer_));
   udp_publisher_ = std::make_unique<os::core::udp::communication::Publisher>(
     os::core::udp::communication::SocketAddress(controller_ip, kMXAServerPort),
-    os::core::udp::communication::SocketAddress(kMXAClientSendPort), false);
+    os::core::udp::communication::SocketAddress(client_send_port), false);
 
   udp_subscriber_ = std::make_unique<os::core::udp::communication::Subscriber>(
     os::core::udp::communication::SocketAddress(client_port),
@@ -66,6 +113,10 @@ Client::~Client()
 {
   if (!keep_alive_thread_.joinable())
   {
+    if (axis_group_attached_)
+    {
+      axis_group_->Detach();
+    }
     return;
   }
 
@@ -107,6 +158,10 @@ Client::~Client()
     // The worker uses this client; destroying it without joining is unsafe.
     std::terminate();
   }
+  if (axis_group_attached_)
+  {
+    axis_group_->Detach();
+  }
 }
 
 Status Client::Setup()
@@ -114,6 +169,18 @@ Status Client::Setup()
   if (keep_alive_thread_.joinable())
   {
     return {ReturnCode::ERROR, "MXA client already set up"};
+  }
+  if (!axis_group_->IsValid())
+  {
+    return {ReturnCode::ERROR, "Invalid or already reserved mxA axis group"};
+  }
+  if (!axis_group_attached_)
+  {
+    if (!axis_group_->TryAttach())
+    {
+      return {ReturnCode::ERROR, "mxA axis group already has a client"};
+    }
+    axis_group_attached_ = true;
   }
   {
     std::lock_guard<std::mutex> lock(state_mutex_);
@@ -136,13 +203,11 @@ Status Client::Setup()
     return {ReturnCode::ERROR, message.c_str()};
   }
 
-  // Reset link state while preserving the process-wide order id counters.
-  for (auto & group : KRC_AXISGROUPREFARR)
-  {
-    const auto last_order_id = group.LASTORDERID;
-    group = AXIS_GROUP_REF{};
-    group.LASTORDERID = last_order_id;
-  }
+  // Reset only this client's link state, retaining its order id counter.
+  auto & group = KRC_AXISGROUPREFARR[axis_group_->Id()];
+  const auto last_order_id = group.LASTORDERID;
+  group = AXIS_GROUP_REF{};
+  group.LASTORDERID = last_order_id;
   // The KRC may hold a halted program from the last link, which this client cannot see
   reset_before_start_ = true;
   StartKeepAliveThread();
