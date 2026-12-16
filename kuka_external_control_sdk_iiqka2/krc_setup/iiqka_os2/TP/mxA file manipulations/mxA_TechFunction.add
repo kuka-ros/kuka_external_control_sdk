@@ -9,14 +9,14 @@ What=mxa_techfunc_var.txt
 Start=DECL STATE_T state
 End=DECL MODUS_T mode
 
-[InsertTechFunc]
+[InsertTechFunction]
 Type=Insert
 Before=;ENDFOLD (USER TECHFUNC)
 What=mxa_techfunc.txt
 Start=case 2 ; RSI streaming
 End=CWRITE($CMD, state, mode, "CANCEL 1")
 
-[InsertCheckPar]
+[InsertCheckPars]
 Type=Insert
 Before=;ENDFOLD (USER TECHFUNCCHECKPAR)
 What=mxa_techfunc_checkpar.txt
