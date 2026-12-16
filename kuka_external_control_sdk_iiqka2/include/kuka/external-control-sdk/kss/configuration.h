@@ -344,7 +344,7 @@ struct Configuration
   // The interface installed on the KSS robot
   InstalledInterface installed_interface = InstalledInterface::RSI_ONLY;
 
-  // Keep the reservation alive for the lifetime of the hardware interface.
+  // Pass the reservation retained by the hardware interface across reconfiguration.
   std::shared_ptr<mxa::AxisGroupReservation> mxa_axis_group;
 
   static constexpr uint16_t kDefaultMxaClientSendPort = 1335;
