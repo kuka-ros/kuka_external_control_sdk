@@ -1,7 +1,7 @@
 &ACCESS R
 DEFDAT rsi_joint_impedance PUBLIC
     DECL GLOBAL AXIS_IMPEDANCE_PARAMS gAxisImpParams
-    DECL GLOBAL BOOL gAxisImpParamsValid
+    DECL GLOBAL BOOL gAxisImpParamsValid = FALSE
 
     CONST CHAR CONTEXT_NAME[64]
     CONTEXT_NAME[] = "rsi_joint_pos"
