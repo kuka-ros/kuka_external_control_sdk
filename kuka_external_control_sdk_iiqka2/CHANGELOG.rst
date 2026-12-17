@@ -2,8 +2,8 @@
 Changelog for package kuka_external_control_sdk_iiqka2
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Forthcoming
------------
+2.1.0 (2026-12-17)
+------------------
 * Migrate EKI support to kroshu.
 * Refactor the mxAutomation client to use state machines.
 * Add brake test support.

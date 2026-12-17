@@ -2,8 +2,8 @@
 Changelog for package kuka_external_control_sdk_common
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Forthcoming
------------
+2.1.0 (2026-12-17)
+------------------
 * Add value getter overloads for joint and GPIO message building.
 * Improve status message and socket handling.
 
